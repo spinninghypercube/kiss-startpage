@@ -5,5 +5,7 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+User=root
+Environment=HOME=/root
 ExecStart=/usr/local/libexec/kiss-startpage-deploy
 TimeoutStartSec=30min
