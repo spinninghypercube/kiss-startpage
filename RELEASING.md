@@ -18,3 +18,9 @@ For optional versioned portable distributions, update appVersion in backend-go/m
 and CHANGELOG.md, run maintainer/release.sh X.Y.Z, and push the matching vX.Y.Z tag.
 Tags produce distribution assets; production activation is driven exclusively by main.
 Generated binaries/installers belong in release assets, never source control.
+
+The production host needs Git, Go, Node/npm, and the Chromium system libraries
+required by the repository-locked Playwright version. Provision those libraries once
+using `npx playwright install-deps chromium` from an installed frontend dependency
+tree. The systemd service sets HOME for Go and browser caches. Browser tests use
+isolated test ports and data; they never use the production user database.
