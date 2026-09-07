@@ -42,6 +42,8 @@ test('the startpage filters buttons as the search query changes', async ({ page 
 
   const search = page.getByRole('searchbox', { name: 'Search buttons' });
   await expect(search).toBeVisible();
+  await expect(search).toHaveAttribute('placeholder', 'Search buttons by name...');
+  await expect(search).toBeFocused();
   await search.pressSequentially('BUTTON 1.1');
   await expect(page.locator('#startpageContent [data-group-id]')).toHaveCount(1);
   await expect(page.locator('#startpageContent [data-button-id]')).toHaveCount(1);
@@ -51,7 +53,10 @@ test('the startpage filters buttons as the search query changes', async ({ page 
   await expect(page.getByText('No buttons match your search.')).toBeVisible();
   await expect(page.locator('#startpageContent [data-group-id]')).toHaveCount(0);
 
-  await search.fill('');
+  await page.getByRole('button', { name: 'Clear search' }).click();
+  await expect(search).toHaveValue('');
+  await expect(search).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Clear search' })).toHaveCount(0);
   await expect(page.locator('#startpageContent [data-group-id]')).toHaveCount(7);
   await expect(page.locator('#startpageContent [data-button-id]')).toHaveCount(26);
 });

@@ -66,6 +66,7 @@
     }
 
     .startpage-search {
+      position: relative;
       margin-bottom: 1rem;
     }
 
@@ -76,6 +77,7 @@
       background: var(--startpage-group-bg, var(--panel-bg));
       color: var(--startpage-text-color, var(--title));
       box-shadow: none;
+      padding-right: 4.75rem;
     }
 
     .startpage-search-input::placeholder {
@@ -89,8 +91,31 @@
       box-shadow: 0 0 0 1px var(--startpage-tab-active-bg, #2563eb);
     }
 
-    .startpage-search-input::-webkit-search-cancel-button {
+    .startpage-search-clear {
+      position: absolute;
+      top: 50%;
+      right: 0.45rem;
+      transform: translateY(-50%);
+      padding: 0.25rem 0.55rem;
+      border: 0;
+      border-radius: 0.45rem;
+      background: var(--startpage-tab-active-bg, #2563eb);
+      color: var(--startpage-tab-active-text, #fff);
+      font: inherit;
+      font-size: 0.78rem;
+      font-weight: 700;
       cursor: pointer;
+    }
+
+    .startpage-search-clear:hover,
+    .startpage-search-clear:focus-visible {
+      filter: brightness(1.12);
+      outline: 2px solid var(--startpage-tab-active-text, #fff);
+      outline-offset: -2px;
+    }
+
+    .startpage-search-input::-webkit-search-cancel-button {
+      display: none;
     }
 
     #startpageTabsWrap.is-hidden {

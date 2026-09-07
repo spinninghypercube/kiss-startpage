@@ -7,7 +7,7 @@ The format is based on Keep a Changelog and this project uses semantic versionin
 ## [Unreleased]
 
 ### Added
-- Added live button filtering from a search bar below the dashboard toolbar
+- Added live button filtering with initial focus and a clear control below the dashboard toolbar
 
 ## [2.8.0] - 2026-08-09
 

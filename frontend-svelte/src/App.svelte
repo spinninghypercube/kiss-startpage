@@ -49,6 +49,7 @@
   let viewGroups = [];
   let searchQuery = '';
   let filteredViewGroups = [];
+  let searchInputEl;
   let tabsScrollEl;
   let tabsListEl;
   let tabsRowEl;
@@ -900,8 +901,13 @@
 
     const startInEditMode = /^\/edit\/?$/.test(window.location.pathname);
 
-    loadConfig().then(() => {
-      if (startInEditMode) enterEditMode();
+    loadConfig().then(async () => {
+      if (startInEditMode) {
+        enterEditMode();
+        return;
+      }
+      await tick();
+      searchInputEl?.focus();
     });
     StartpageCommon.fetchVersion().then(v => { appVersion = v; });
 
@@ -1018,11 +1024,20 @@
           id="startpageSearchInput"
           class="input startpage-search-input"
           type="search"
-          placeholder="Search buttons..."
+          placeholder="Search buttons by name..."
           autocomplete="off"
           spellcheck="false"
+          bind:this={searchInputEl}
           bind:value={searchQuery}
         />
+        {#if searchQuery}
+          <button
+            class="startpage-search-clear"
+            type="button"
+            aria-label="Clear search"
+            on:click={() => { searchQuery = ''; searchInputEl?.focus(); }}
+          >Clear</button>
+        {/if}
       </div>
     {/if}
 
