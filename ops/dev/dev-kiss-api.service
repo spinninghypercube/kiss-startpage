@@ -1,0 +1,31 @@
+[Unit]
+Description=KISS isolated development API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dev
+Group=dev
+WorkingDirectory=/srv/dev/kiss-startpage/backend-go
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=HOME=/var/lib/dev-previews/kiss
+Environment=DASH_BIND=127.0.0.1
+Environment=DASH_PORT=8788
+Environment=DASH_DATA_DIR=/var/lib/dev-previews/kiss/data
+Environment=DASH_PRIVATE_ICONS_DIR=/var/lib/dev-previews/kiss/private-icons
+Environment=DASH_APP_ROOT=/srv/dev/kiss-startpage
+Environment=DASH_DEFAULT_CONFIG=/srv/dev/kiss-startpage/startpage-default-config.json
+ExecStart=/usr/bin/go run .
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+UMask=0077
+ReadWritePaths=/srv/dev/kiss-startpage /var/lib/dev-previews/kiss
+
+[Install]
+WantedBy=multi-user.target

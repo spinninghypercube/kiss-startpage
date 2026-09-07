@@ -37,3 +37,7 @@ Update `CHANGELOG.md` for user-visible changes. Releases must use a lowercase `v
 - Production CT105 polls main using ops/deploy-main.sh, builds/tests a separate candidate, backs up data, then activates only a successful candidate.
 - Failed preparation leaves production running; failed activation restores the previous release.
 - Jarvis may inspect and administer production, but is not part of the deployment path.
+
+## Stable CT193 development URL
+
+Use **https://dev-kiss.3ld.nl** from the LAN for OpenChamber browser/DOM work. Native devserver: `5180`; persistent unit `dev-kiss.service`. Read [development preview](ops/dev/README.md) for isolated data/config, login and restart details. Never point this instance at production state or credentials.
