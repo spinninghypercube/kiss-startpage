@@ -53,5 +53,6 @@ bash "$REPO_ROOT/ops/backup.sh" --data-dir "$BACKUP_DATA" --out-dir "$BACKUP_OUT
 BACKUP_ARCHIVE="$(find "$BACKUP_OUT" -maxdepth 1 -type f -name 'kiss-startpage-backup-*.tar.gz' -print -quit)"
 [[ -n "$BACKUP_ARCHIVE" ]]
 [[ "$(stat -c '%a' "$BACKUP_ARCHIVE")" == "600" ]]
-tar -tzf "$BACKUP_ARCHIVE" | grep -q 'dashboard-config.json'
-tar -tzf "$BACKUP_ARCHIVE" | grep -q 'users.json'
+tar -tzf "$BACKUP_ARCHIVE" > "$TMP_ROOT/backup-list.txt"
+grep -q 'dashboard-config.json' "$TMP_ROOT/backup-list.txt"
+grep -q 'users.json' "$TMP_ROOT/backup-list.txt"
