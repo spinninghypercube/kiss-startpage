@@ -65,6 +65,34 @@
       margin-bottom: 0;
     }
 
+    .startpage-search {
+      margin-bottom: 1rem;
+    }
+
+    .startpage-search-input {
+      width: 100%;
+      border-color: var(--startpage-group-border, var(--panel-border));
+      border-radius: var(--startpage-group-radius, 0.85rem);
+      background: var(--startpage-group-bg, var(--panel-bg));
+      color: var(--startpage-text-color, var(--title));
+      box-shadow: none;
+    }
+
+    .startpage-search-input::placeholder {
+      color: var(--startpage-text-color, var(--text-soft));
+      opacity: 0.65;
+    }
+
+    .startpage-search-input:hover,
+    .startpage-search-input:focus {
+      border-color: var(--startpage-tab-active-bg, #2563eb);
+      box-shadow: 0 0 0 1px var(--startpage-tab-active-bg, #2563eb);
+    }
+
+    .startpage-search-input::-webkit-search-cancel-button {
+      cursor: pointer;
+    }
+
     #startpageTabsWrap.is-hidden {
       display: none;
     }

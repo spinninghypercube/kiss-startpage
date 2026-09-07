@@ -47,6 +47,8 @@
 
   let currentLinkMode = StartpageCommon.getLinkMode();
   let viewGroups = [];
+  let searchQuery = '';
+  let filteredViewGroups = [];
   let tabsScrollEl;
   let tabsListEl;
   let tabsRowEl;
@@ -286,6 +288,17 @@
       result.push({ group, entries });
     }
     return result;
+  }
+
+  function filterButtonDecorations(groups, query) {
+    const normalizedQuery = query.trim().toLocaleLowerCase();
+    if (!normalizedQuery) return groups;
+    return groups
+      .map((item) => ({
+        ...item,
+        entries: item.entries.filter(({ entry }) => (entry?.name || '').toLocaleLowerCase().includes(normalizedQuery))
+      }))
+      .filter((item) => item.entries.length);
   }
 
   function updateTabsOverflowState() {
@@ -911,6 +924,7 @@
 
   $: { config; activeTabId; activeTab = getActiveTab(); }
   $: { activeTab; currentLinkMode; viewGroups = (!editMode && activeTab) ? buttonDecorations(activeTab) : []; }
+  $: filteredViewGroups = filterButtonDecorations(viewGroups, searchQuery);
   $: { editMode; authenticated; config; activeTabId; themeDraft; editorGroups = (editMode && authenticated) ? decoratedEditorGroups() : []; }
   $: { config; builtInThemePresets = getResolvedBuiltInThemePresets(); savedThemePresets = getSavedThemePresets(); }
   $: { themeDraft; themeButtonMode = StartpageCommon.normalizeButtonColorMode(themeDraft.buttonColorMode); }
@@ -997,6 +1011,21 @@
       {/if}
     </div>
 
+    {#if !editMode}
+      <div class="startpage-search">
+        <label class="is-sr-only" for="startpageSearchInput">Search buttons</label>
+        <input
+          id="startpageSearchInput"
+          class="input startpage-search-input"
+          type="search"
+          placeholder="Search buttons..."
+          autocomplete="off"
+          spellcheck="false"
+          bind:value={searchQuery}
+        />
+      </div>
+    {/if}
+
     <!-- ─── Edit-mode: admin topbar ─────────────────────────────────── -->
     {#if editMode && authenticated}
       <div class="admin-topbar-shell mt-3 mb-5">
@@ -1024,8 +1053,10 @@
           </div>
         {:else if !activeTab || !viewGroups.length}
           <div class="empty-state">No groups configured yet. Flip the Edit toggle to add one.</div>
+        {:else if !filteredViewGroups.length}
+          <div class="empty-state search-empty-state">No buttons match your search.</div>
         {:else}
-          {#each viewGroups as item (item.group.id)}
+          {#each filteredViewGroups as item (item.group.id)}
             <section class="group-box" class:group-end={item.group?.groupEnd} data-group-id={item.group.id}>
               <h2 class="title is-6 group-title">{item.group?.title || 'Untitled Group'}</h2>
               <div class="columns is-mobile is-multiline entry-grid">

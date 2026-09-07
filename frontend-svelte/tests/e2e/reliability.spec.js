@@ -37,6 +37,25 @@ test('all groups survive repeated tab switches', async ({ page }) => {
   }
 });
 
+test('the startpage filters buttons as the search query changes', async ({ page }) => {
+  await page.goto('/');
+
+  const search = page.getByRole('searchbox', { name: 'Search buttons' });
+  await expect(search).toBeVisible();
+  await search.pressSequentially('BUTTON 1.1');
+  await expect(page.locator('#startpageContent [data-group-id]')).toHaveCount(1);
+  await expect(page.locator('#startpageContent [data-button-id]')).toHaveCount(1);
+  await expect(page.getByRole('link', { name: 'Button 1.1' })).toBeVisible();
+
+  await search.fill('not configured');
+  await expect(page.getByText('No buttons match your search.')).toBeVisible();
+  await expect(page.locator('#startpageContent [data-group-id]')).toHaveCount(0);
+
+  await search.fill('');
+  await expect(page.locator('#startpageContent [data-group-id]')).toHaveCount(7);
+  await expect(page.locator('#startpageContent [data-button-id]')).toHaveCount(26);
+});
+
 test('delayed saves cannot overwrite a newer editor change', async ({ page }) => {
   await authenticateEditor(page);
   let saveCount = 0;
