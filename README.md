@@ -52,6 +52,10 @@ Debian/Ubuntu systemd:
 curl -fsSL https://raw.githubusercontent.com/spinninghypercube/kiss-startpage/main/ops/bootstrap.sh | sudo bash
 ```
 
+Existing CT105 production updates are exclusively driven by GitHub main.
+Develop/test in a development checkout, then commit and push. The production timer
+builds and verifies staging before activation. The Linux installer is first-install only.
+
 ## Installer Options
 
 | Installer | Main Script | Useful Flags |
@@ -171,7 +175,7 @@ bash maintainer/smoke-local.sh
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the maintenance rules,
 [ARCHITECTURE.md](ARCHITECTURE.md) for component and data boundaries, and
-[RELEASING.md](RELEASING.md) for the production-first release procedure.
+[RELEASING.md](RELEASING.md) for the production-owned main deployment procedure.
 
 ## License
 

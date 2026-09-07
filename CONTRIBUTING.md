@@ -35,12 +35,11 @@ bash maintainer/smoke-local.sh
 docker build -t kiss-startpage:test .
 ```
 
-For this repository, publishing is production-first:
-
-1. Back up persistent production data.
-2. Deploy the tested candidate directly from the local Jarvis checkout.
-3. Let the maintainer validate that exact candidate in production.
-4. Commit or push to GitHub only after separate, explicit permission.
+Develop and test in a development checkout, then commit and push to GitHub main.
+The production host independently polls main and runs the same checks in staging before activation.
+Do not edit /opt/kiss-startpage/current or deploy from Jarvis/CT193 directly.
+Persistent data remains in /var/lib/kiss-startpage and is backed up before switching releases.
+A failed check retains the current release. Jarvis can still inspect logs and manage the service.
 
 Update `CHANGELOG.md` and the `appVersion` constant for a release candidate.
 See `RELEASING.md` for the short release procedure.

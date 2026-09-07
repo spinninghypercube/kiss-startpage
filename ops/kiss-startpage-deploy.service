@@ -1,0 +1,9 @@
+[Unit]
+Description=Pull and deploy KISS Startpage main
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/kiss-startpage-deploy
+TimeoutStartSec=30min

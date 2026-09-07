@@ -31,9 +31,9 @@ cd .. && bash maintainer/smoke-local.sh
 
 Update `CHANGELOG.md` for user-visible changes. Releases must use a lowercase `vX.Y.Z` tag matching `appVersion` in `backend-go/main.go`.
 
-## Production-first publishing gate
-
-- Build and test changes locally in Jarvis.
-- Deploy the candidate directly from the local checkout to production without using GitHub as the deployment source.
-- Stop and wait for the maintainer to validate the candidate on production.
-- Push commits, tags, or releases to GitHub only after the maintainer gives separate explicit permission for that exact candidate.
+## Development and production
+- Develop in a development checkout, including CT193 /srv/dev/kiss-startpage or a Jarvis development checkout.
+- Test, commit and push to GitHub main. Never edit active production source.
+- Production CT105 polls main using ops/deploy-main.sh, builds/tests a separate candidate, backs up data, then activates only a successful candidate.
+- Failed preparation leaves production running; failed activation restores the previous release.
+- Jarvis may inspect and administer production, but is not part of the deployment path.

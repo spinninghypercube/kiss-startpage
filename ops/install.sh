@@ -50,6 +50,11 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
+if [[ -e "${INSTALL_DIR%/}/current" ]]; then
+  echo "Existing installation: push main and use the production deploy timer; this installer is first-install only." >&2
+  exit 1
+fi
+
 if [[ "$RUN_PREFLIGHT" -eq 1 ]]; then
   bash "$ROOT_DIR/ops/preflight.sh" --port "$PORT"
 fi

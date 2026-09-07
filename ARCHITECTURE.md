@@ -61,4 +61,4 @@ behind HTTPS, and apply access controls at the reverse proxy or firewall.
 
 ## Releases
 
-`main` is expected to stay releasable, but this small project intentionally does not require pull requests or branch protection. GitHub Actions run the same build and regression checks on every pushed branch. Versioned production deployments use tags rather than an arbitrary `main` snapshot.
+`main` is expected to stay releasable, but this small project intentionally does not require pull requests or branch protection. GitHub Actions run the same build and regression checks on every pushed branch. Production independently builds and tests the exact new GitHub main commit in staging before activation; tags are optional portable distribution versions.

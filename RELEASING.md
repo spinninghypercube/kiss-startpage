@@ -1,26 +1,20 @@
 # Releasing
 
-KISS Startpage uses semantic versions where practical. `backend-go/main.go` is the version source of truth.
+Development takes place in a development checkout on CT193 (/srv/dev/kiss-startpage),
+Jarvis or another workstation. Test using CONTRIBUTING.md, commit, and push main.
 
-## Repository contents
+CT105 independently polls GitHub main every 30 seconds. ops/deploy-main.sh builds the
+exact commit in staging, runs Go and frontend tests and isolated HTTP smoke tests,
+then backs up persistent data and activates the candidate. Failed preparation does
+not stop production. Failed health checks restore the previous release.
 
-Commit source code, tests, documentation, lockfiles, the generic starter config, installers, and workflows. Never commit production dashboard data, user/session files, private icons, `.env`, credentials, backups, dependencies, build directories, or generated executables.
+The production service is kiss-startpage-api. Its code is below
+/opt/kiss-startpage/current and persistent user data stays in /var/lib/kiss-startpage.
+Never edit an active release. Inspect deploy logs with journalctl -u kiss-startpage-deploy.
+A failed commit is skipped until a new push or an explicit ops/deploy-main.sh --retry
+on the production host.
 
-## Release checklist
-
-1. Add the user-visible changes under a dated `CHANGELOG.md` section for the new version.
-2. Set `appVersion` in `backend-go/main.go` to the same version.
-3. Run all checks from `CONTRIBUTING.md` locally.
-4. Back up persistent production data.
-5. Deploy the candidate from the local Jarvis checkout and let the maintainer validate it in production.
-6. Wait for separate, explicit permission to publish this exact candidate.
-7. Commit and push `main`, then confirm GitHub CI is green.
-8. Run `bash maintainer/release.sh X.Y.Z` and push the tag explicitly:
-
-   ```bash
-   git push origin vX.Y.Z
-   ```
-
-9. Confirm the tag workflow created the GitHub Release and attached both Windows installer filenames.
-
-The rolling Windows installer remains a prerelease convenience asset. Generated executables belong in Actions/Releases, not in Git history.
+For optional versioned portable distributions, update appVersion in backend-go/main.go
+and CHANGELOG.md, run maintainer/release.sh X.Y.Z, and push the matching vX.Y.Z tag.
+Tags produce distribution assets; production activation is driven exclusively by main.
+Generated binaries/installers belong in release assets, never source control.
