@@ -113,6 +113,9 @@ func main() {
 	if err := a.ensureFilesReady(); err != nil {
 		log.Fatalf("failed to initialize data files: %v", err)
 	}
+	if err := a.initializeDevAccount(); err != nil {
+		log.Fatal("failed to initialize private development account")
+	}
 	a.loadSessions()
 
 	addr := fmt.Sprintf("%s:%d", cfg.Bind, cfg.Port)

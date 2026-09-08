@@ -8,6 +8,10 @@ import (
 )
 
 func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if a.devRequestForbidden(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"message": "Development request origin forbidden."})
+		return
+	}
 	path := r.URL.Path
 	switch r.Method {
 	case http.MethodGet:
@@ -31,6 +35,10 @@ func (a *app) handleGET(w http.ResponseWriter, r *http.Request, path string) {
 		writeJSON(w, http.StatusOK, map[string]any{"config": a.getConfigPayload()})
 		return
 	case "/api/auth/status":
+		if err := a.autoAuthenticateDev(w, r); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"message": "Development login failed."})
+			return
+		}
 		username := a.resolveSessionUsername(r)
 		if username != "" {
 			writeJSON(w, http.StatusOK, map[string]any{

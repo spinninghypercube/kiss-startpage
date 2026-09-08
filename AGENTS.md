@@ -41,3 +41,13 @@ Update `CHANGELOG.md` for user-visible changes. Releases must use a lowercase `v
 ## Stable CT193 development URL
 
 Use **https://dev-kiss.3ld.nl** from the LAN for OpenChamber browser/DOM work. Native devserver: `5180`; persistent unit `dev-kiss.service`. Read [development preview](ops/dev/README.md) for isolated data/config, login and restart details. Never point this instance at production state or credentials.
+
+The CT193 preview automatically signs in as native user **dev** (full dashboard
+editing; KISS has no separate role tiers). This requires the Go `devpreview`
+build tag, the explicit dev-unit flag, canonical private state and the exact
+HTTPS host through NPM. Only GET auth-status bootstrap may create a session;
+existing valid users keep their sessions. Production builds ignore the flags.
+For manual login set `DASH_DEV_AUTOAUTH=0` on `dev-kiss-api.service`, restart and
+log out/use a fresh browser. The private fallback is
+`/var/lib/dev-previews/kiss/login.json`; never print or commit it.
+Keep NPM Force SSL off and preserve the dev Origin guard and unit hardening.
