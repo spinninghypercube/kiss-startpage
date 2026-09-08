@@ -12,6 +12,9 @@ try {
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
   assert.equal((await response.json()).authenticated, false);
+  const config = await context.get(base + '/api/config');
+  assert.equal(config.status(), 200);
+  assert.equal(config.headers()['set-cookie'], undefined);
   assert.equal((await context.storageState()).cookies.length, 0);
   const login = JSON.parse(await fs.readFile('/var/lib/dev-previews/kiss/login.json', 'utf8'));
   const authenticated = await context.post(base + '/api/login', { data: login, headers: { origin: base } });

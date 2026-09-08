@@ -49,16 +49,18 @@ func TestDevStateFailsClosed(t *testing.T) {
 	t.Setenv("DASH_DEV_AUTOAUTH", "1")
 	a := newAuthTestApp(t, "dev", "test-password")
 	t.Setenv("HOME", devStateRoot)
-	r := httptest.NewRequest(http.MethodGet, "http://dev-kiss.3ld.nl/api/auth/status", nil)
-	r.RemoteAddr = "127.0.0.1:12345"
-	r.Header.Set("X-Forwarded-Proto", "https")
-	r.Header.Set("X-KISS-Dev-Proxy-Peer", "192.168.68.86")
-	w := httptest.NewRecorder()
-	if err := a.autoAuthenticateDev(w, r); err != nil {
-		t.Fatal(err)
-	}
-	if len(w.Result().Cookies()) != 0 || len(a.sessions) != 0 {
-		t.Fatal("noncanonical state authenticated")
+	for _, path := range []string{"/api/config", "/api/auth/status"} {
+		r := httptest.NewRequest(http.MethodGet, "http://dev-kiss.3ld.nl"+path, nil)
+		r.RemoteAddr = "127.0.0.1:12345"
+		r.Header.Set("X-Forwarded-Proto", "https")
+		r.Header.Set("X-KISS-Dev-Proxy-Peer", "192.168.68.86")
+		w := httptest.NewRecorder()
+		if err := a.autoAuthenticateDev(w, r); err != nil {
+			t.Fatal(err)
+		}
+		if len(w.Result().Cookies()) != 0 || len(a.sessions) != 0 {
+			t.Fatal("noncanonical state authenticated")
+		}
 	}
 	root := t.TempDir()
 	link := filepath.Join(t.TempDir(), "linked")
@@ -143,5 +145,24 @@ func TestDevSessionFileBoundary(t *testing.T) {
 	missing := filepath.Join(parentLink, "missing.json")
 	if canonicalDevSessionFile(missing, missing) {
 		t.Fatal("missing session file under noncanonical parent accepted")
+	}
+}
+
+func TestDevAutoAuthBootstrapBoundary(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions} {
+		for _, path := range []string{"/api/config", "/api/auth/status", "/", "/api/version", "/api/icons/sources", "/api/config/", "/api/auth/bootstrap"} {
+			r := httptest.NewRequest(method, "http://dev-kiss.3ld.nl"+path, nil)
+			r.RemoteAddr = "127.0.0.1:12345"
+			r.Header.Set("X-Forwarded-Proto", "https")
+			r.Header.Set("X-KISS-Dev-Proxy-Peer", "192.168.68.86")
+			want := method == http.MethodGet && (path == "/api/config" || path == "/api/auth/status")
+			if devAutoAuthRequest(r) != want {
+				t.Errorf("%s %s: bootstrap eligibility mismatch", method, path)
+			}
+			r.Header.Set("X-Forwarded-Proto", "http")
+			if devAutoAuthRequest(r) {
+				t.Errorf("%s %s: HTTP bootstrap accepted", method, path)
+			}
+		}
 	}
 }

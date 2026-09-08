@@ -24,8 +24,10 @@ Autoauth requires the Go `devpreview` build tag, `DASH_DEV_PREVIEW=1`,
 `DASH_DEV_AUTOAUTH=1`, exact HOME `/var/lib/dev-previews/kiss` and canonical
 private data/icon paths. An existing session file must be a canonical regular
 file; a missing file is permitted only under the canonical data directory.
-Existing or dangling session symlinks fail closed. Only the existing GUI
-bootstrap, GET `/api/auth/status`, is eligible, with exact Host `dev-kiss.3ld.nl`, exact forwarded HTTPS scheme,
+Existing or dangling session symlinks fail closed. Only the existing read-only GUI
+bootstraps, GET `/api/config` (normal root/iframe load) and GET
+`/api/auth/status` (entering edit mode), are eligible. Both require exact Host
+`dev-kiss.3ld.nl`, exact forwarded HTTPS scheme,
 loopback API peer and NPM socket peer `192.168.68.86`. Vite overwrites
 `X-KISS-Dev-Proxy-Peer` from its incoming socket, defeating client spoofing.
 
@@ -60,7 +62,9 @@ KISS's existing page headers permit the OpenChamber iframe without changes.
 Run the repository's full native checks from AGENTS.md. Also run Go tests/vet
 with `-tags devpreview`, `node ops/dev/smoke.mjs` and
 `node ops/dev/manual-smoke.mjs` while automatic auth is disabled. The browser
-checks use the actual HTTPS/NPM preview and native sessions, including a harmless
+checks assert a native session immediately after ordinary root and fresh iframe
+loading, before any explicit auth-status fetch. They use the actual HTTPS/NPM
+preview and native sessions, including a harmless
 config save, denied writes, alternate sessions and proxy spoofing.
 
 After an untagged `(cd backend-go && go build -o kissdash-go .)`, run

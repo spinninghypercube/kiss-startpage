@@ -6,6 +6,9 @@ The format is based on Keep a Changelog and this project uses semantic versionin
 
 ## [Unreleased]
 
+### Fixed
+- Development previews establish the native session on normal root/iframe config bootstrap, before entering edit mode.
+
 ### Added
 - Added a compile-tagged CT193 HTTPS preview login using a private native development account, with manual-login and Origin safeguards.
 - Added live button filtering with initial focus and a clear control below the dashboard toolbar

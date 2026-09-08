@@ -105,8 +105,7 @@ func (a *app) ensureDevAccount(filename string) error {
 }
 
 func (a *app) autoAuthenticateDev(w http.ResponseWriter, r *http.Request) error {
-	if !a.devPreviewEnabled() || os.Getenv("DASH_DEV_AUTOAUTH") != "1" ||
-		r.Method != http.MethodGet || r.URL.Path != "/api/auth/status" || !trustedDevRequest(r) {
+	if !devAutoAuthRequest(r) || os.Getenv("DASH_DEV_AUTOAUTH") != "1" || !a.devPreviewEnabled() {
 		return nil
 	}
 	users := usersMap(a.getUsersPayload())
@@ -131,6 +130,13 @@ func (a *app) autoAuthenticateDev(w http.ResponseWriter, r *http.Request) error 
 	}
 	r.AddCookie(&http.Cookie{Name: a.cfg.SessionCookieName, Value: token})
 	return nil
+}
+
+// Config is the normal root/iframe bootstrap; auth status is the edit bootstrap.
+func devAutoAuthRequest(r *http.Request) bool {
+	return r.Method == http.MethodGet &&
+		(r.URL.Path == "/api/config" || r.URL.Path == "/api/auth/status") &&
+		trustedDevRequest(r)
 }
 
 func trustedDevRequest(r *http.Request) bool {

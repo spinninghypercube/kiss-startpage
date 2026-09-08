@@ -45,7 +45,8 @@ Use **https://dev-kiss.3ld.nl** from the LAN for OpenChamber browser/DOM work. N
 The CT193 preview automatically signs in as native user **dev** (full dashboard
 editing; KISS has no separate role tiers). This requires the Go `devpreview`
 build tag, the explicit dev-unit flag, canonical private state and the exact
-HTTPS host through NPM. Only GET auth-status bootstrap may create a session;
+HTTPS host through NPM. Only GET `/api/config` (normal root/iframe load) and `/api/auth/status`
+(edit bootstrap) may create a session;
 existing valid users keep their sessions. Production builds ignore the flags.
 For manual login set `DASH_DEV_AUTOAUTH=0` on `dev-kiss-api.service`, restart and
 log out/use a fresh browser. The private fallback is

@@ -38,6 +38,13 @@ try:
     else:
         raise RuntimeError("Production test process did not become ready")
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+    connection.request("GET", "/api/config", headers=headers)
+    response = connection.getresponse()
+    assert response.status == 200
+    assert response.getheader("Set-Cookie") is None
+    assert "config" in json.loads(response.read())
+    connection.close()
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
     connection.request("POST", "/api/config", body="{}", headers=dict(headers, Origin="https://dev-kiss.3ld.nl", **{"Content-Type": "application/json"}))
     response = connection.getresponse()
     assert response.status == 401
