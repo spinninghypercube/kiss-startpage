@@ -4,9 +4,11 @@ Development takes place in a development checkout on CT193 (/srv/dev/kiss-startp
 Jarvis or another workstation. Test using CONTRIBUTING.md. Commit and push main only
 when the active user and environment context authorizes publication.
 
-CT105 independently polls GitHub main every 30 seconds. ops/deploy-main.sh builds the
-exact commit in staging, runs Go and frontend tests and isolated HTTP smoke tests,
-then backs up persistent data and activates the candidate. Failed preparation does
+OpenChamber's `Pull naar live container` Project Action starts
+`kiss-startpage-deploy.service` on CT105 explicitly. `ops/deploy-main.sh` then fetches
+GitHub main, builds the exact commit in staging, runs Go and frontend tests and
+isolated HTTP smoke tests, backs up persistent data and activates the candidate.
+`Commit & Sync` only synchronizes development and GitHub. Failed preparation does
 not stop production. Failed health checks restore the previous release.
 
 The production service is kiss-startpage-api. Its code is below
