@@ -21,10 +21,10 @@ when every caller is migrated; do not maintain unused aliases indefinitely.
 
 ## What belongs in Git
 
-Commit source, tests, documentation, lockfiles, generic starter data, and
-installer/workflow definitions. Never commit real dashboards, users, sessions,
-private icons, `.env` files, keys, credentials, backups, dependencies, build
-output, or generated binaries.
+When commit is authorized, include source, tests, documentation, lockfiles,
+generic starter data, and installer/workflow definitions. Never commit real
+dashboards, users, sessions, private icons, `.env` files, keys, credentials,
+backups, dependencies, build output, or generated binaries.
 
 ## Before production
 
@@ -35,7 +35,8 @@ bash maintainer/smoke-local.sh
 docker build -t kiss-startpage:test .
 ```
 
-Develop and test in a development checkout, then commit and push to GitHub main.
+Develop and test in a development checkout. Commit and push to GitHub main only
+when the active user and environment context authorizes those actions.
 The production host independently polls main and runs the same checks in staging before activation.
 Do not edit /opt/kiss-startpage/current or deploy from Jarvis/CT193 directly.
 Persistent data remains in /var/lib/kiss-startpage and is backed up before switching releases.

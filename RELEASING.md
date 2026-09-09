@@ -1,7 +1,8 @@
 # Releasing
 
 Development takes place in a development checkout on CT193 (/srv/dev/kiss-startpage),
-Jarvis or another workstation. Test using CONTRIBUTING.md, commit, and push main.
+Jarvis or another workstation. Test using CONTRIBUTING.md. Commit and push main only
+when the active user and environment context authorizes publication.
 
 CT105 independently polls GitHub main every 30 seconds. ops/deploy-main.sh builds the
 exact commit in staging, runs Go and frontend tests and isolated HTTP smoke tests,
@@ -14,8 +15,9 @@ Never edit an active release. Inspect deploy logs with journalctl -u kiss-startp
 A failed commit is skipped until a new push or an explicit ops/deploy-main.sh --retry
 on the production host.
 
-For optional versioned portable distributions, update appVersion in backend-go/main.go
-and CHANGELOG.md, run maintainer/release.sh X.Y.Z, and push the matching vX.Y.Z tag.
+When publication of an optional versioned portable distribution is authorized, update
+appVersion in backend-go/main.go and CHANGELOG.md, run maintainer/release.sh X.Y.Z,
+and push the matching vX.Y.Z tag.
 Tags produce distribution assets; production activation is driven exclusively by main.
 Generated binaries/installers belong in release assets, never source control.
 

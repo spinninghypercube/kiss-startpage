@@ -53,7 +53,8 @@ curl -fsSL https://raw.githubusercontent.com/spinninghypercube/kiss-startpage/ma
 ```
 
 Existing CT105 production updates are exclusively driven by GitHub main.
-Develop/test in a development checkout, then commit and push. The production timer
+Develop and test in a development checkout. Commit and push only when the active user
+and environment context authorizes publication. The production timer
 builds and verifies staging before activation. The Linux installer is first-install only.
 
 ## Installer Options
