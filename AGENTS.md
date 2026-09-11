@@ -33,8 +33,8 @@ Update `CHANGELOG.md` for user-visible changes. Releases must use a lowercase `v
 
 ## Development and production
 - Develop in a development checkout, including CT193 /srv/dev/kiss-startpage or a Jarvis development checkout.
-- Test locally. Commit and push to GitHub `main` only when the active user and environment context authorizes those actions. Never edit active production source.
-- Production CT105 deploys main only when an operator starts `kiss-startpage-deploy.service`; `ops/deploy-main.sh` builds/tests a separate candidate, backs up data, then activates only a successful candidate.
+- Run all required development tests locally and normally leave changes uncommitted. Start Commit & Sync, commit, push or deploy only when the user explicitly requests that action in the current conversation. Never edit active production source.
+- The user's manual or explicitly delegated OpenChamber Commit & Sync publishes GitHub `main` and is release authorization. After push success OpenChamber automatically starts the existing `pull-live-container` Project Action, which starts `kiss-startpage-deploy.service`; no second authorization is required. The action remains manually available for recovery. `ops/deploy-main.sh` retains its existing candidate, backup and activation checks.
 - Failed preparation leaves production running; failed activation restores the previous release.
 - Jarvis may inspect and administer production, but is not part of the deployment path.
 

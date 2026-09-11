@@ -35,9 +35,10 @@ bash maintainer/smoke-local.sh
 docker build -t kiss-startpage:test .
 ```
 
-Develop and test in a development checkout. Commit and push to GitHub main only
-when the active user and environment context authorizes those actions.
-The production host independently polls main and runs the same checks in staging before activation.
+Develop and test in a development checkout, then normally leave changes uncommitted.
+Commit or start Commit & Sync only when the user explicitly requests it in the current
+conversation. Successful Commit & Sync automatically starts the existing production
+Project Action. The production host retains its staging and activation checks.
 Do not edit /opt/kiss-startpage/current or deploy from Jarvis/CT193 directly.
 Persistent data remains in /var/lib/kiss-startpage and is backed up before switching releases.
 A failed check retains the current release. Jarvis can still inspect logs and manage the service.

@@ -1,15 +1,19 @@
 # Releasing
 
-Development takes place in a development checkout on CT193 (/srv/dev/kiss-startpage),
-Jarvis or another workstation. Test using CONTRIBUTING.md. Commit and push main only
-when the active user and environment context authorizes publication.
+Development takes place in a development checkout on CT193 (`/srv/dev/kiss-startpage`),
+Jarvis or another workstation. Agents complete the checks in `CONTRIBUTING.md` and
+normally leave changes uncommitted. Commit or start Commit & Sync only when the user
+explicitly requests it in the current conversation.
 
-OpenChamber's `Pull naar live container` Project Action starts
-`kiss-startpage-deploy.service` on CT105 explicitly. `ops/deploy-main.sh` then fetches
+The user's manual or explicitly delegated Commit & Sync publishes main and is release
+authorization. After push success OpenChamber automatically runs its existing
+`Pull naar live container` Project Action, which starts
+`kiss-startpage-deploy.service` on CT105. The action remains manually available for
+recovery. `ops/deploy-main.sh` then fetches
 GitHub main, builds the exact commit in staging, runs Go and frontend tests and
 isolated HTTP smoke tests, backs up persistent data and activates the candidate.
-`Commit & Sync` only synchronizes development and GitHub. Failed preparation does
-not stop production. Failed health checks restore the previous release.
+No second production authorization is required. Failed preparation does not stop
+production. Failed health checks restore the previous release.
 
 The production service is kiss-startpage-api. Its code is below
 /opt/kiss-startpage/current and persistent user data stays in /var/lib/kiss-startpage.
