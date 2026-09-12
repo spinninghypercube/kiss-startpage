@@ -36,10 +36,10 @@ docker build -t kiss-startpage:test .
 ```
 
 Develop and test in a development checkout, then normally leave changes uncommitted.
-Commit or start Commit & Sync only when the user explicitly requests it in the current
-conversation. Successful Commit & Sync automatically starts the existing production
-Project Action. The production host retains its staging and activation checks.
-Do not edit /opt/kiss-startpage/current or deploy from Jarvis/CT193 directly.
+Commit, push or deploy only when the user explicitly authorizes it in the current
+conversation. A push publishes source only. Production deployment is a separate
+operator action through `kiss-startpage-deploy.service`; the production host retains
+its staging and activation checks. Do not edit `/opt/kiss-startpage/current` directly.
 Persistent data remains in /var/lib/kiss-startpage and is backed up before switching releases.
 A failed check retains the current release. Jarvis can still inspect logs and manage the service.
 
