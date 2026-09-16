@@ -7,6 +7,7 @@ The format is based on Keep a Changelog and this project uses semantic versionin
 ## [Unreleased]
 
 ### Fixed
+- Manual deployments retry failed or unhealthy releases while exact, healthy same-commit releases remain no-ops; blocked deployments fail explicitly, and rollback verifies recovery without restoring code or data if stopping the candidate fails or restarting after pointer/data restoration fails.
 - Development previews establish the native session on normal root/iframe config bootstrap, before entering edit mode.
 
 ### Added

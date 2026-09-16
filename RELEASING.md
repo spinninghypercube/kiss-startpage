@@ -10,13 +10,37 @@ Production deployment is a separate explicitly authorized operator action that s
 `ops/deploy-main.sh` then fetches
 GitHub main, builds the exact commit in staging, runs Go and frontend tests and
 isolated HTTP smoke tests, backs up persistent data and activates the candidate.
-Failed preparation does not stop production. Failed health checks restore the previous release.
+Failed preparation does not stop production. Failed activation restores the previous
+release and data backup, verifies its systemd and HTTP health, and still returns
+failure. If stopping the failed candidate fails, rollback leaves the current
+symlink and data untouched and retains the failed marker, releases and backup.
+After a successful stop, pointer restoration must succeed before data restoration;
+both must succeed before any restart or health check. A pointer or extraction failure
+leaves the service stopped, reports rollback failure and retains recovery evidence.
+Logs distinguish verified rollback from failed recovery.
 
 The production service is kiss-startpage-api. Its code is below
 /opt/kiss-startpage/current and persistent user data stays in /var/lib/kiss-startpage.
 Never edit an active release. Inspect deploy logs with journalctl -u kiss-startpage-deploy.
-A failed commit is skipped until a new push or an explicit ops/deploy-main.sh --retry
-on the production host.
+The manual production unit invokes the deployer with `--retry`, authorizing another
+build, validation, backup and activation after a failed deployment or when the
+same-SHA release has bad identity or health. An exact, healthy current release is
+always a no-op success, including with `--retry`; it is not rebuilt or restarted.
+The script accepts only no arguments or `--retry`. Without `--retry`, a previously
+failed main commit returns nonzero with a retry diagnostic unless exact identity
+and health prove it is already live. Only then may its matching stale failed marker
+be cleared; unrelated failed markers are retained by the no-op path. An already-current SHA
+returns success only when `current` is a symlink to that SHA's release directory,
+its marker matches exactly, and both systemd and HTTP health pass. Unhealthy or
+invalid same-SHA releases fail without `--retry`. Lock contention also returns nonzero with a diagnostic.
+No deployment state needs to be manually cleared to retry.
+
+Focused deployment-contract verification (isolated fixtures, no live services):
+
+```bash
+python3 ops/deploy-main.test.py
+bash -n ops/deploy-main.sh
+```
 
 When publication of an optional versioned portable distribution is authorized, update
 appVersion in backend-go/main.go and CHANGELOG.md, run maintainer/release.sh X.Y.Z,

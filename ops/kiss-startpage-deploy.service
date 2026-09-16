@@ -7,5 +7,5 @@ After=network-online.target
 Type=oneshot
 User=root
 Environment=HOME=/root
-ExecStart=/usr/local/libexec/kiss-startpage-deploy
+ExecStart=/usr/local/libexec/kiss-startpage-deploy --retry
 TimeoutStartSec=30min
