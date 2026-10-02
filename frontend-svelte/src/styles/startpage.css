@@ -118,10 +118,6 @@
       display: none;
     }
 
-    #startpageTabsWrap.is-hidden {
-      display: none;
-    }
-
     .mode-tabs a {
       font-weight: 700;
     }
@@ -142,22 +138,6 @@
       scrollbar-width: none;
       display: flex;
       align-items: flex-end;
-    }
-
-    .mode-tabs-actions {
-      flex: 0 0 auto;
-      display: flex;
-      align-self: stretch;
-      align-items: center;
-      justify-content: flex-end;
-      padding-left: 0.5rem;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.3);
-    }
-
-    .mode-tabs-actions:empty {
-      display: none;
-      border-bottom: none;
-      padding-left: 0;
     }
 
     .mode-tabs .add-tab a {
@@ -200,22 +180,6 @@
       background: var(--startpage-tab-active-bg);
       color: var(--startpage-tab-active-text);
       border-color: transparent;
-    }
-
-    .mode-tabs .nav-action-tab {
-      margin-left: auto;
-    }
-
-    .mode-tabs .nav-action-tab a {
-      background: var(--startpage-nav-tab-bg);
-      border-color: transparent;
-      color: var(--startpage-nav-tab-text);
-    }
-
-    .mode-tabs .nav-action-tab a:hover {
-      background: var(--startpage-nav-tab-hover-bg);
-      border-color: transparent;
-      color: var(--startpage-nav-tab-hover-text);
     }
 
     .nav-edit-mode-toggle {
@@ -493,33 +457,6 @@
 
       .mode-tabs-scroll {
         flex: 1 1 0;
-      }
-
-      .mode-tabs-actions {
-        flex: 0 0 auto;
-        align-self: stretch;
-        align-items: center;
-        justify-content: flex-end;
-        padding-top: 4px;
-        padding-bottom: 4px;
-        border-bottom: 1px solid rgba(148, 163, 184, 0.3);
-      }
-
-      .mode-tabs-row.tabs-overflowing {
-        align-items: stretch;
-      }
-
-      .mode-tabs-row.tabs-overflowing .mode-tabs-scroll {
-        flex: 1 0 100%;
-      }
-
-      .mode-tabs-row.tabs-overflowing .mode-tabs-actions {
-        flex: 1 0 100%;
-        align-self: auto;
-        align-items: center;
-        justify-content: flex-end;
-        padding: 4px 0;
-        border-bottom: none;
       }
 
       .group-box {

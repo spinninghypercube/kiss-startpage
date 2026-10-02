@@ -1,13 +1,20 @@
 <script>
-  import { COLOR_GROUPS, THEME_DEFAULTS } from '../lib/theme.js';
-  import { createEventDispatcher } from 'svelte';
+  import {
+    BUILT_IN_THEME_PRESETS, COLOR_GROUPS, THEME_DEFAULTS, clampInteger,
+    contrastBorder, nextThemePresetName, normalizeHexColorLoose, normalizeTheme
+  } from '../lib/theme.js';
+  import { StartpageCommon } from '../lib/startpage-common.js';
 
   export let theme = {};
-  export let builtinPresets = [];
   export let savedPresets = [];
   export let presetName = '';
+  export let updateTheme;
+  export let savePresets;
+  export let onPresetNameChange;
+  export let showMessage;
 
-  const dispatch = createEventDispatcher();
+  const builtinPresets = BUILT_IN_THEME_PRESETS.map((preset) => ({ ...preset, theme: normalizeTheme(preset.theme) }));
+  const buttonDefaults = StartpageCommon.getDefaultButtonColorOptions();
 
   let selectedPresetId = '';
   $: selectedPreset = [...builtinPresets, ...savedPresets].find(p => p.id === selectedPresetId) || null;
@@ -17,31 +24,63 @@
     selectedPresetId = e.target.value;
     if (!selectedPresetId) return;
     const preset = [...builtinPresets, ...savedPresets].find(p => p.id === selectedPresetId);
-    if (preset) dispatch('loadPreset', { preset });
+    if (!preset) return;
+    onPresetNameChange(nextThemePresetName(savedPresets));
+    updateTheme(normalizeTheme(preset.theme), { commit: true });
   }
 
   function deleteSelectedPreset() {
     if (!selectedPreset) return;
-    dispatch('deletePreset', { preset: selectedPreset });
+    const preset = selectedPreset;
     selectedPresetId = '';
+    deletePreset(preset).catch((error) => {
+      console.error(error);
+      showMessage('Failed to delete theme preset.', 'is-danger');
+    });
   }
 
   function updateColor(key, value, commit) {
-    dispatch('update', { key, value, commit: Boolean(commit) });
+    const next = { ...theme };
+    if (key === 'buttonColorMode') {
+      next[key] = StartpageCommon.normalizeButtonColorMode(value);
+    } else if (key === 'buttonCycleHueStep') {
+      next[key] = clampInteger(value, 1, 180, buttonDefaults.buttonCycleHueStep);
+    } else if (key === 'buttonCycleSaturation') {
+      next[key] = clampInteger(value, 0, 100, buttonDefaults.buttonCycleSaturation);
+    } else if (key === 'buttonCycleLightness') {
+      next[key] = clampInteger(value, 0, 100, buttonDefaults.buttonCycleLightness);
+    } else if (key === 'buttonSolidColor') {
+      next[key] = normalizeHexColorLoose(value) || next[key] || buttonDefaults.buttonSolidColor;
+    } else {
+      next[key] = normalizeHexColorLoose(value) || (commit ? (THEME_DEFAULTS[key] || '') : next[key]);
+      if (!next[key]) next[key] = THEME_DEFAULTS[key] || '';
+    }
+    updateTheme(next, { commit: Boolean(commit) });
   }
 
-  function savePreset() {
-    dispatch('savePreset', { name: presetName });
+  async function savePreset() {
+    onPresetNameChange(presetName);
+    showMessage('');
+    const name = (presetName || '').trim();
+    if (!name) { showMessage('Preset name is required.', 'is-danger'); return; }
+    const existingIndex = savedPresets.findIndex((preset) => preset.name.trim().toLowerCase() === name.toLowerCase());
+    const id = existingIndex >= 0 ? savedPresets[existingIndex].id : StartpageCommon.createId('theme');
+    const nextPreset = { id, name, theme: normalizeTheme(theme) };
+    const nextSaved = savedPresets.slice();
+    if (existingIndex >= 0) nextSaved.splice(existingIndex, 1, nextPreset);
+    else nextSaved.push(nextPreset);
+    await savePresets(nextSaved);
   }
 
-  /** Returns #ffffff or #000000 depending on perceived brightness of the hex color. */
-  function contrastBorder(hex) {
-    hex = (hex || '#000000').replace('#', '');
-    if (hex.length === 3) hex = hex.split('').map(c => c + c).join('');
-    const r = parseInt(hex.slice(0, 2), 16);
-    const g = parseInt(hex.slice(2, 4), 16);
-    const b = parseInt(hex.slice(4, 6), 16);
-    return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.5 ? '#000000' : '#ffffff';
+  async function deletePreset(preset) {
+    showMessage('');
+    if (!preset?.id || !savedPresets.some((item) => item.id === preset.id)) {
+      showMessage('Select a saved theme preset to delete.', 'is-danger');
+      return;
+    }
+    await savePresets(savedPresets.filter((item) => item.id !== preset.id));
+    const defaultPreset = builtinPresets.find((item) => item.id === 'builtin-default-theme');
+    if (defaultPreset) updateTheme(normalizeTheme(defaultPreset.theme), { commit: true });
   }
 </script>
 
@@ -74,7 +113,7 @@
   </div>
   <div class="theme-save-row">
     <input class="input" bind:value={presetName} placeholder="New preset name…" />
-    <button class="button is-link is-small" type="button" on:click={savePreset} disabled={!presetName}>Save preset</button>
+    <button class="button is-link is-small" type="button" on:click={() => savePreset().catch((error) => { console.error(error); showMessage('Failed to save theme preset.', 'is-danger'); })} disabled={!presetName}>Save preset</button>
   </div>
 </div>
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { StartpageCommon } from './startpage-common.js';
-import { applyBrowserThemeColor, deriveEditModeColors } from './theme.js';
+import { StartpageCommon, decorateGroups } from './startpage-common.js';
+import { applyBrowserThemeColor, contrastBorder, deriveEditModeColors, nextThemePresetName } from './theme.js';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -65,6 +65,28 @@ describe('applyBrowserThemeColor', () => {
 
   it('falls back to the default page color for invalid values', () => {
     expect(applyBrowserThemeColor('not-a-color', { querySelector: () => null })).toBe('#0f172a');
+  });
+});
+
+describe('editor presentation', () => {
+  it('decorates original entries with global colors and embedded-icon precedence', () => {
+    const first = { id: 'first', icon: 'first.svg', iconData: 'data:image/svg+xml;base64,fixture' };
+    const second = { id: 'second', icon: 'second.svg' };
+    const groups = decorateGroups({ buttonColorMode: 'solid-all', groups: [
+      { id: 'one', entries: [first] }, { id: 'empty', entries: [] }, { id: 'two', entries: [second] }
+    ] }, { buttonColorMode: 'cycle-custom', buttonCycleHueStep: 25 });
+    expect(groups).toHaveLength(3);
+    expect(groups[0].entries[0].entry).toBe(first);
+    expect(groups[0].entries[0].iconSrc).toBe(first.iconData);
+    expect(groups[0].entries[0].color.base).toBe('hsl(0, 70%, 74%)');
+    expect(groups[2].entries[0].color.base).toBe('hsl(25, 70%, 74%)');
+    expect(groups[2].entries[0].iconSrc).toBe('icons/second.svg');
+  });
+
+  it('keeps swatch contrast and unique custom preset naming unchanged', () => {
+    expect(contrastBorder('#fff')).toBe('#000000');
+    expect(contrastBorder('#123456')).toBe('#ffffff');
+    expect(nextThemePresetName([{ name: ' custom THEME 1 ' }, { name: 'Custom theme 3' }])).toBe('Custom theme 2');
   });
 });
 

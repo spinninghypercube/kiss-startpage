@@ -29,6 +29,46 @@ small API client, and `icon_sources.go` owns the provider catalogue. Keep
 components focused on rendering and user interaction; do not duplicate these
 registries or defaults in components.
 
+## Frontend composition and lifecycle
+
+`frontend-svelte/src/App.svelte` is the composition root. It owns the loaded
+configuration, active-tab/link-mode preferences, initial load/retry, route/session
+wiring, shared notifications, and document title/theme application.
+
+- `DashboardToolbar.svelte` renders tabs and link/edit toggles. Tab drops mutate
+  the root's dashboard list and use the same save callback as the editor.
+- `StartpageView.svelte` owns search/filtering and launcher rendering. It stays
+  mounted across edit-mode switches so a search survives returning to the page;
+  the root requests focus only after the initial non-edit load.
+- `DashboardEditor.svelte` owns group/button CRUD, action/button dialog context,
+  and reorder mutations. It stays mounted, but mounts the editable controls only
+  for an authenticated edit session. Its account slot preserves overlay order;
+  account/session state still belongs to the root and existing account form.
+- `TabSettings.svelte` owns tab-title/link-setting drafts. Entry, explicit tab
+  selection, and a current save acknowledgement synchronize those drafts;
+  unrelated reactive updates do not reset input in progress. The editor retains
+  the last suggested/submitted preset name across remounts, while an unsubmitted
+  preset-name input stays local to `ThemeEditor.svelte`.
+- `ThemeEditor.svelte` owns field normalization and preset interactions. It edits
+  `config.theme` directly through the shared change callback; there is no separate
+  theme snapshot/store. `theme.js` remains the sole owner of defaults, built-in
+  presets, normalization rules, swatch contrast, and CSS variables.
+- `lib/config-saves.js` owns revision tracking, the 500 ms debounce, one retry
+  after 300 ms, and serialized writes. Snapshots always read root data. Only the
+  current revision's server response replaces it; failed revisions remain pending.
+  Exiting edit mode or logging out must successfully flush those writes first.
+- `lib/sortable.js` provides Svelte actions that create/update/destroy Sortable
+  instances. They report drops; the toolbar/editor owns the data mutation.
+
+`startpage-common.js` derives shared button colors/icon sources for both views
+without copying dashboard state. Responsive layout remains CSS-owned; there is
+no parallel JavaScript viewport/overflow state.
+
+The focused editor contracts live in `tests/e2e/editor-boundaries.spec.js` and
+run with the existing isolated Go server under `npm test`. They cover modal
+validation/cancellation, CRUD and icon embedding, settings/search retention,
+presets, desktop/mobile ordering, session UI, and failed-save recovery.
+
 ## Configuration
 
 The public startpage reads `GET /api/config`. Editor writes require an authenticated session. The server writes JSON atomically so a failed write cannot leave a partial config file.

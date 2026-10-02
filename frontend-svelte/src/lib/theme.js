@@ -107,6 +107,25 @@ export function normalizeHexColorLoose(value) {
   return normalizeHexColor(text.startsWith('#') ? text : `#${text}`);
 }
 
+/** High-contrast border for the editor's color swatches. */
+export function contrastBorder(hex) {
+  hex = (hex || '#000000').replace('#', '');
+  if (hex.length === 3) hex = hex.split('').map(c => c + c).join('');
+  const r = parseInt(hex.slice(0, 2), 16);
+  const g = parseInt(hex.slice(2, 4), 16);
+  const b = parseInt(hex.slice(4, 6), 16);
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.5 ? '#000000' : '#ffffff';
+}
+
+export function nextThemePresetName(presets) {
+  const names = new Set(presets.map((preset) => preset.name.trim().toLowerCase()));
+  for (let i = 1; i < 10000; i += 1) {
+    const candidate = `Custom theme ${i}`;
+    if (!names.has(candidate.toLowerCase())) return candidate;
+  }
+  return `Custom theme ${Date.now()}`;
+}
+
 export function clampInteger(value, min, max, fallback) {
   const number = Number(value);
   return Number.isFinite(number) ? Math.min(max, Math.max(min, Math.round(number))) : fallback;

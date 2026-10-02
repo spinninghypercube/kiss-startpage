@@ -6,6 +6,9 @@ The format is based on Keep a Changelog and this project uses semantic versionin
 
 ## [Unreleased]
 
+### Changed
+- Refactored the frontend composition root into focused launcher, navigation, settings, and dashboard-editor components while preserving configuration/API contracts and serialized saves.
+
 ### Fixed
 - Manual deployments retry failed or unhealthy releases while exact, healthy same-commit releases remain no-ops; blocked deployments fail explicitly, and rollback verifies recovery without restoring code or data if stopping the candidate fails or restarting after pointer/data restoration fails.
 - Development previews establish the native session on normal root/iframe config bootstrap, before entering edit mode.

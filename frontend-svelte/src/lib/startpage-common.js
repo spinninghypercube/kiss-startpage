@@ -840,6 +840,20 @@ export function iconSource(buttonEntry) {
   return '';
 }
 
+// Both launcher and editor derive presentation from the same configuration entries.
+export function decorateGroups(dashboard, theme) {
+  const themeSource = { ...dashboard, ...theme };
+  let colorIndex = 0;
+  return (Array.isArray(dashboard?.groups) ? dashboard.groups : []).map((group) => ({
+    group,
+    entries: (Array.isArray(group.entries) ? group.entries : []).map((entry) => {
+      const color = getButtonColorPair(themeSource, group, colorIndex);
+      colorIndex += 1;
+      return { entry, color, iconSrc: iconSource(entry) };
+    })
+  }));
+}
+
 export function readFileAsDataUrl(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

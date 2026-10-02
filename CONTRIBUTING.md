@@ -5,8 +5,14 @@ data flow over a new framework, abstraction, compatibility layer, or endpoint.
 
 ## Boundaries
 
-- `frontend-svelte/src/App.svelte` coordinates the page and editor.
-- `frontend-svelte/src/components/` contains focused UI components.
+- `frontend-svelte/src/App.svelte` composes the page and owns the loaded config,
+  active tab, route/session wiring, and shared notifications.
+- `frontend-svelte/src/components/` owns focused UI: `StartpageView` keeps search
+  state, `DashboardToolbar` renders navigation, `DashboardEditor` owns group/button
+  edits and dialogs, `TabSettings` owns tab drafts, and `ThemeEditor` owns theme
+  interactions and presets. Existing login/account/icon forms keep their ownership.
+- `frontend-svelte/src/lib/config-saves.js` owns save scheduling and revisions,
+  not a second config. `sortable.js` owns Sortable's DOM lifecycle, not dashboard data.
 - `frontend-svelte/src/lib/theme.js` is the only owner of theme defaults,
   normalization, presets, and CSS-variable mapping.
 - `backend-go/` owns authentication, persistence, validation, static serving,
