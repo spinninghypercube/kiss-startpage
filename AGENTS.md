@@ -1,54 +1,8 @@
-# KISS Startpage rules of the road
+# KISS Startpage
 
-These rules apply to the entire repository.
-
-`CONTRIBUTING.md` is the human-facing canonical guide. Keep this file aligned
-with it and deliberately short.
-
-## Architecture
-
-- Keep the browser UI in `frontend-svelte/`.
-- Keep authentication, persistence, validation, and external icon-provider access in `backend-go/`.
-- Add icon providers and Iconify collections through the backend registries and `/api/icons/sources`; the Svelte client only renders the server catalogue and per-user provider preferences.
-- Preserve backward compatibility for saved dashboard configuration within minor releases.
-- Treat `/opt/kiss-startpage/current` as replaceable application code and `/var/lib/kiss-startpage` as persistent runtime data.
-
-## Repository boundaries
-
-- When commit is authorized, include source, lockfiles, generic starter data, installer scripts, tests, documentation, and workflows.
-- Never commit real dashboard configuration, users, sessions, private icons, `.env` files, credentials, keys, backups, build output, or dependencies.
-- Publish generated installers and binaries as GitHub Actions artifacts or GitHub Release assets, never as tracked files.
-
-## Required checks
-
-Before publishing a change, run:
-
-```bash
-cd backend-go && gofmt -w *.go && go test ./... && go vet ./...
-cd ../frontend-svelte && npm ci --no-fund --no-audit && npm run build && npm test
-cd .. && bash maintainer/smoke-local.sh
-```
-
-Update `CHANGELOG.md` for user-visible changes. Releases must use a lowercase `vX.Y.Z` tag matching `appVersion` in `backend-go/main.go`.
-
-## Development and production
-- Develop in the designated editable checkout for the current environment. Before changing the project, read this file, `CONTRIBUTING.md` and `RELEASING.md` from that checkout.
-- Run all required development tests locally and normally leave changes uncommitted. Commit, push or deploy only when the user explicitly authorizes that action in the current conversation. Never edit active production source.
-- A push publishes source to GitHub `main` and does not deploy. Production deployment is a separate explicit operator action through `kiss-startpage-deploy.service`. `ops/deploy-main.sh` retains its existing candidate, backup and activation checks and remains usable for recovery.
-- Failed preparation leaves production running; failed activation restores the previous release.
-- Jarvis may inspect and administer production and use a designated editable source checkout there, but the project-owned deployment service remains the only activation path.
-
-## Optional CT193 development preview
-
-Use **https://dev-kiss.3ld.nl** from the LAN for CT193 browser/DOM work. Native devserver: `5180`; persistent unit `dev-kiss.service`. Read [development preview](ops/dev/README.md) for isolated data/config, login and restart details. Never point this instance at production state or credentials.
-
-The CT193 preview automatically signs in as native user **dev** (full dashboard
-editing; KISS has no separate role tiers). This requires the Go `devpreview`
-build tag, the explicit dev-unit flag, canonical private state and the exact
-HTTPS host through NPM. Only GET `/api/config` (normal root/iframe load) and `/api/auth/status`
-(edit bootstrap) may create a session;
-existing valid users keep their sessions. Production builds ignore the flags.
-For manual login set `DASH_DEV_AUTOAUTH=0` on `dev-kiss-api.service`, restart and
-log out/use a fresh browser. The private fallback is
-`/var/lib/dev-previews/kiss/login.json`; never print or commit it.
-Keep NPM Force SSL off and preserve the dev Origin guard and unit hardening.
+- Browser UI belongs in `frontend-svelte/`; authentication, persistence, validation and external icon providers in `backend-go/`. Add icon sources through backend registries and `/api/icons/sources`, never a parallel client catalog.
+- Preserve saved dashboard compatibility within minor releases. `/opt/kiss-startpage/current` is replaceable code; `/var/lib/kiss-startpage` is private persistent data.
+- Never commit dashboards, users, sessions, private icons, secrets, backups or generated bundles. Publish binaries/installers as release artifacts, not tracked files.
+- Read the relevant ownership section of `CONTRIBUTING.md` for cross-module changes. Use affected Go tests or scripts from `frontend-svelte/package.json`; select local smoke only for integration/startup behavior. Release/version changes follow `RELEASING.md`, not a default development matrix.
+- Production activation uses `kiss-startpage-deploy.service` and its backup/rollback checks. Read the deployment procedure before operating it; a push alone does not deploy.
+- CT193 preview: `https://dev-kiss.3ld.nl`. Read `ops/dev/README.md` before preview/auth/proxy operations. Never connect it to production state/credentials; preserve the dev-only build tag, exact HTTPS/Origin boundary and unit isolation.
