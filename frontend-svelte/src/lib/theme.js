@@ -162,8 +162,6 @@ export function applyThemeCssVars(theme, documentObject = globalThis.document) {
   if (!root) return t;
   const set = (name, value) => root.style.setProperty(name, value);
   const sameSurface = t.backgroundColor === t.groupBackgroundColor;
-  const navBackground = highContrastColor(t.backgroundColor);
-  const navText = highContrastColor(navBackground);
   const switchKnob = highContrastColor(t.groupBackgroundColor);
 
   applyBrowserThemeColor(t.backgroundColor, documentObject);
@@ -177,7 +175,6 @@ export function applyThemeCssVars(theme, documentObject = globalThis.document) {
     '--startpage-group-border': t.groupBorderColor,
     '--startpage-group-radius': '0.85rem',
     '--startpage-group-padding': sameSurface ? '12px 0' : '24px',
-    '--startpage-group-inner-padding': sameSurface ? '0' : '0.4rem',
     '--startpage-group-title-inset': sameSurface ? '0' : '0.75rem',
     '--startpage-text-color': t.textColor,
     '--startpage-button-text-color': t.buttonTextColor,
@@ -188,10 +185,6 @@ export function applyThemeCssVars(theme, documentObject = globalThis.document) {
       ? highContrastColor(t.tabHoverColor) : t.tabTextColor,
     '--startpage-tab-active-bg': t.activeTabColor,
     '--startpage-tab-active-text': t.activeTabTextColor,
-    '--startpage-nav-tab-bg': navBackground,
-    '--startpage-nav-tab-text': navText,
-    '--startpage-nav-tab-hover-bg': rgba(navBackground, 0.86),
-    '--startpage-nav-tab-hover-text': navText,
     '--startpage-switch-track-bg': t.groupBackgroundColor,
     '--startpage-switch-track-border': rgba(switchKnob, 0.22),
     '--startpage-switch-knob-bg': switchKnob,
@@ -211,28 +204,15 @@ export function deriveEditModeColors(theme) {
   const t = normalizeTheme(theme);
   const surfaceText = highContrastColor(t.groupBackgroundColor);
   const pageText = highContrastColor(t.backgroundColor);
-  const panelSurface = blend(t.backgroundColor, '#0f172a', 0.72);
-  const panelText = highContrastColor(panelSurface);
   const primaryHover = blend(t.activeTabColor, highContrastColor(t.activeTabColor), 0.12);
   return {
-    '--admin-bg': shade(t.backgroundColor, -8),
-    '--admin-panel-bg': shade(t.groupBackgroundColor, -5),
-    '--admin-text': t.textColor,
-    '--admin-label-text': rgba(t.textColor, 0.75),
+    '--admin-text': surfaceText,
+    '--admin-label-text': rgba(surfaceText, 0.75),
     '--admin-accent': t.activeTabColor,
     '--admin-accent-text': t.activeTabTextColor,
-    '--admin-tab-bg': t.tabColor,
-    '--admin-tab-text': t.tabTextColor,
-    '--admin-tab-active-bg': t.activeTabColor,
-    '--admin-tab-active-text': t.activeTabTextColor,
-    '--admin-group-bg': t.groupBackgroundColor,
-    '--admin-group-border': t.groupBorderColor,
     '--admin-surface-text-color': surfaceText,
     '--admin-surface-text-muted': rgba(surfaceText, 0.88),
     '--admin-page-text-color': pageText,
-    '--admin-page-text-muted': rgba(pageText, 0.88),
-    '--admin-panel-text-color': panelText,
-    '--admin-panel-text-muted': rgba(panelText, 0.88),
     '--admin-input-bg': t.backgroundColor,
     '--admin-input-text': pageText,
     '--admin-input-placeholder': rgba(pageText, 0.72),
@@ -259,11 +239,7 @@ export function deriveEditModeColors(theme) {
     '--admin-entry-add-accent-hover-bg': rgba(surfaceText, 0.1),
     '--admin-group-add-accent': pageText,
     '--admin-group-add-accent-soft': rgba(pageText, 0.78),
-    '--admin-group-add-accent-hover-bg': rgba(pageText, 0.1),
-    '--admin-nav-bg': shade(t.tabColor, -10),
-    '--admin-nav-text': t.tabTextColor,
-    '--admin-danger': '#ef4444',
-    '--admin-success': '#22c55e'
+    '--admin-group-add-accent-hover-bg': rgba(pageText, 0.1)
   };
 }
 
@@ -301,17 +277,6 @@ function blend(background, overlay, alpha) {
     r: bg.r * (1 - weight) + fg.r * weight,
     g: bg.g * (1 - weight) + fg.g * weight,
     b: bg.b * (1 - weight) + fg.b * weight
-  });
-}
-
-function shade(hex, percent) {
-  const color = rgb(hex);
-  if (!color) return hex;
-  const shift = 2.55 * percent;
-  return toHex({
-    r: Math.max(0, Math.min(255, color.r + shift)),
-    g: Math.max(0, Math.min(255, color.g + shift)),
-    b: Math.max(0, Math.min(255, color.b + shift))
   });
 }
 

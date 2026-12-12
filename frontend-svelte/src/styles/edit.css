@@ -203,6 +203,11 @@
       opacity: 0.82;
     }
 
+    /* The native details content box interrupts Bulma's inherited sizing. */
+    .admin-shell details > * {
+      box-sizing: border-box;
+    }
+
     #pageTitleInput {
       max-width: min(100%, 420px);
     }
@@ -913,7 +918,7 @@
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
-        font-size: 1.3rem;
+        font-size: clamp(1rem, 5vw, 1.3rem);
       }
 
       .admin-topbar-left .account-link-btn {

@@ -193,6 +193,8 @@ test('mobile editor fits 320px and reveals a restored tab even with read-only st
   await expect(page.getByRole('button', { name: 'Alpha', exact: true })).toBeInViewport({ ratio: 0.95 });
   await page.locator('#liveColorEditorToggleBtn').click();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  expect(await page.locator('#pageTitleInput').evaluate(input =>
+    input.offsetWidth <= input.parentElement.clientWidth)).toBe(true);
   expect(await page.locator('.entry-preview-button .entry-label').evaluateAll(labels =>
     labels.every(el => el.scrollWidth <= el.clientWidth))).toBe(true);
   const tab = page.getByRole('button', { name: 'Alpha', exact: true });
