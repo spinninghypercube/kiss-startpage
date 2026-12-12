@@ -1,9 +1,9 @@
 <script>
   import {
-    BUILT_IN_THEME_PRESETS, COLOR_GROUPS, THEME_DEFAULTS, clampInteger,
+    BUILT_IN_THEME_PRESETS, BUTTON_SLIDERS, COLOR_GROUPS, THEME_DEFAULTS,
     contrastBorder, nextThemePresetName, normalizeHexColorLoose, normalizeTheme
   } from '../lib/theme.js';
-  import { StartpageCommon } from '../lib/startpage-common.js';
+  import { createId } from '../lib/config.js';
 
   export let theme = {};
   export let savedPresets = [];
@@ -14,11 +14,11 @@
   export let showMessage;
 
   const builtinPresets = BUILT_IN_THEME_PRESETS.map((preset) => ({ ...preset, theme: normalizeTheme(preset.theme) }));
-  const buttonDefaults = StartpageCommon.getDefaultButtonColorOptions();
 
   let selectedPresetId = '';
   $: selectedPreset = [...builtinPresets, ...savedPresets].find(p => p.id === selectedPresetId) || null;
   $: isCustomSelected = selectedPreset != null && savedPresets.some(p => p.id === selectedPresetId);
+  $: existingIndex = savedPresets.findIndex(p => p.name.trim().toLowerCase() === presetName.trim().toLowerCase());
 
   function onPresetChange(e) {
     selectedPresetId = e.target.value;
@@ -40,22 +40,8 @@
   }
 
   function updateColor(key, value, commit) {
-    const next = { ...theme };
-    if (key === 'buttonColorMode') {
-      next[key] = StartpageCommon.normalizeButtonColorMode(value);
-    } else if (key === 'buttonCycleHueStep') {
-      next[key] = clampInteger(value, 1, 180, buttonDefaults.buttonCycleHueStep);
-    } else if (key === 'buttonCycleSaturation') {
-      next[key] = clampInteger(value, 0, 100, buttonDefaults.buttonCycleSaturation);
-    } else if (key === 'buttonCycleLightness') {
-      next[key] = clampInteger(value, 0, 100, buttonDefaults.buttonCycleLightness);
-    } else if (key === 'buttonSolidColor') {
-      next[key] = normalizeHexColorLoose(value) || next[key] || buttonDefaults.buttonSolidColor;
-    } else {
-      next[key] = normalizeHexColorLoose(value) || (commit ? (THEME_DEFAULTS[key] || '') : next[key]);
-      if (!next[key]) next[key] = THEME_DEFAULTS[key] || '';
-    }
-    updateTheme(next, { commit: Boolean(commit) });
+    const next = key.endsWith('Color') ? normalizeHexColorLoose(value) || theme[key] : value;
+    updateTheme(normalizeTheme({ ...theme, [key]: next }), { commit });
   }
 
   async function savePreset() {
@@ -63,8 +49,7 @@
     showMessage('');
     const name = (presetName || '').trim();
     if (!name) { showMessage('Preset name is required.', 'is-danger'); return; }
-    const existingIndex = savedPresets.findIndex((preset) => preset.name.trim().toLowerCase() === name.toLowerCase());
-    const id = existingIndex >= 0 ? savedPresets[existingIndex].id : StartpageCommon.createId('theme');
+    const id = existingIndex >= 0 ? savedPresets[existingIndex].id : createId('theme');
     const nextPreset = { id, name, theme: normalizeTheme(theme) };
     const nextSaved = savedPresets.slice();
     if (existingIndex >= 0) nextSaved.splice(existingIndex, 1, nextPreset);
@@ -79,8 +64,6 @@
       return;
     }
     await savePresets(savedPresets.filter((item) => item.id !== preset.id));
-    const defaultPreset = builtinPresets.find((item) => item.id === 'builtin-default-theme');
-    if (defaultPreset) updateTheme(normalizeTheme(defaultPreset.theme), { commit: true });
   }
 </script>
 
@@ -88,7 +71,7 @@
 <div class="te-presets">
   <label class="te-group-label" for="themePresetSelect">Presets</label>
   <div class="preset-select-row">
-    <div class="select is-fullwidth" style="flex:1;min-width:0">
+    <div class="select is-fullwidth" style="flex:1 1 11rem;min-width:0">
       <select id="themePresetSelect" value={selectedPresetId} on:change={onPresetChange}>
         <option value="">— Select a theme preset —</option>
         {#if builtinPresets.length}
@@ -110,10 +93,14 @@
     {#if isCustomSelected}
       <button class="button is-danger is-small" type="button" on:click={deleteSelectedPreset}>Delete</button>
     {/if}
+    <button class="button is-small" type="button" on:click={() => {
+      selectedPresetId = 'builtin-default-theme';
+      updateTheme(normalizeTheme(builtinPresets.find(p => p.id === selectedPresetId).theme), { commit: true });
+    }}>Reset theme</button>
   </div>
   <div class="theme-save-row">
-    <input class="input" bind:value={presetName} placeholder="New preset name…" />
-    <button class="button is-link is-small" type="button" on:click={() => savePreset().catch((error) => { console.error(error); showMessage('Failed to save theme preset.', 'is-danger'); })} disabled={!presetName}>Save preset</button>
+    <input class="input" aria-label="Preset name" bind:value={presetName} placeholder="New preset name…" />
+    <button class="button is-link is-small" type="button" on:click={() => savePreset().catch((error) => { console.error(error); showMessage('Failed to save theme preset.', 'is-danger'); })} disabled={!presetName}>{existingIndex >= 0 ? 'Overwrite preset' : 'Save preset'}</button>
   </div>
 </div>
 
@@ -166,30 +153,16 @@
   {#if theme.buttonColorMode === 'cycle-custom' || !theme.buttonColorMode}
     <div class="theme-sliders-outer">
       <div class="theme-slider-box">
-        <div class="slider-row">
-          <label for="theme-hue-step">Hue step</label>
-          <input id="theme-hue-step" type="range" min="5" max="60"
-            value={theme.buttonCycleHueStep ?? 15}
-            on:input={(e) => updateColor('buttonCycleHueStep', Number(e.target.value), false)}
-            on:change={(e) => updateColor('buttonCycleHueStep', Number(e.target.value), true)} />
-          <span class="slider-val">{theme.buttonCycleHueStep ?? 15}°</span>
-        </div>
-        <div class="slider-row">
-          <label for="theme-saturation">Saturation</label>
-          <input id="theme-saturation" type="range" min="20" max="100"
-            value={theme.buttonCycleSaturation ?? 70}
-            on:input={(e) => updateColor('buttonCycleSaturation', Number(e.target.value), false)}
-            on:change={(e) => updateColor('buttonCycleSaturation', Number(e.target.value), true)} />
-          <span class="slider-val">{theme.buttonCycleSaturation ?? 70}%</span>
-        </div>
-        <div class="slider-row">
-          <label for="theme-lightness">Lightness</label>
-          <input id="theme-lightness" type="range" min="20" max="95"
-            value={theme.buttonCycleLightness ?? 74}
-            on:input={(e) => updateColor('buttonCycleLightness', Number(e.target.value), false)}
-            on:change={(e) => updateColor('buttonCycleLightness', Number(e.target.value), true)} />
-          <span class="slider-val">{theme.buttonCycleLightness ?? 74}%</span>
-        </div>
+        {#each BUTTON_SLIDERS as slider}
+          <div class="slider-row">
+            <label for={slider.id}>{slider.label}</label>
+            <input id={slider.id} type="range" min={slider.min} max={slider.max}
+              value={theme[slider.key]}
+              on:input={(e) => updateColor(slider.key, Number(e.target.value), false)}
+              on:change={(e) => updateColor(slider.key, Number(e.target.value), true)} />
+            <span class="slider-val">{theme[slider.key]}{slider.unit}</span>
+          </div>
+        {/each}
       </div>
     </div>
   {/if}
@@ -203,6 +176,7 @@
 
 .preset-select-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.45rem;
   align-items: center;
   margin-bottom: 0.5rem;
@@ -307,7 +281,7 @@
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
-  min-width: 15rem;
+  min-width: 0;
   width: 100%;
 }
 
@@ -326,6 +300,7 @@
 
 .slider-row input[type="range"] {
   flex: 1;
+  min-width: 0;
   accent-color: var(--admin-accent, #2563eb);
 }
 

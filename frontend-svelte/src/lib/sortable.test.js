@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Sortable from 'sortablejs';
-import { moveItem, sortableButtons, sortableGroups, sortableTabs } from './sortable.js';
+import { sortableButtons, sortableGroups, sortableTabs } from './sortable.js';
+import { moveItem } from './reorder.js';
 
 vi.mock('sortablejs', () => ({ default: { create: vi.fn() } }));
 

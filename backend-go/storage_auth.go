@@ -29,8 +29,14 @@ func (a *app) ensureFilesReady() error {
 	defer a.fileMu.Unlock()
 
 	if _, err := os.Stat(a.cfg.ConfigFile); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(a.cfg.UsersFile); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("missing dashboard in existing installation; restore from backup")
+		}
 		cfg, ok := readJSONAny(a.cfg.DefaultConfigPath)
 		if !ok {
+			if _, err := os.Stat(a.cfg.DefaultConfigPath); !errors.Is(err, os.ErrNotExist) {
+				return errors.New("cannot read default dashboard")
+			}
 			cfg = map[string]any{
 				"title": "KISS Startpage",
 				"dashboards": []any{
@@ -42,9 +48,14 @@ func (a *app) ensureFilesReady() error {
 				},
 			}
 		}
-		if err := writeJSONAtomic(a.cfg.ConfigFile, normalizeConfig(cfg)); err != nil {
+		if _, ok := dashboardIcons(cfg); !ok {
+			return errors.New("invalid default dashboard")
+		}
+		if err := writeJSONAtomic(a.cfg.ConfigFile, cfg); err != nil {
 			return err
 		}
+	} else if err != nil {
+		return err
 	}
 
 	if _, err := os.Stat(a.cfg.UsersFile); errors.Is(err, os.ErrNotExist) {
@@ -74,47 +85,17 @@ func writeJSONAtomic(path string, payload any) error {
 		return err
 	}
 	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
 	enc := json.NewEncoder(tmp)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(payload); err != nil {
 		tmp.Close()
-		_ = os.Remove(tmpName)
 		return err
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
 		return err
 	}
 	return os.Rename(tmpName, path)
-}
-
-func normalizeConfig(v any) map[string]any {
-	m, ok := v.(map[string]any)
-	if !ok {
-		return map[string]any{
-			"title":        "KISS Startpage",
-			"themePresets": []any{},
-			"dashboards":   []any{},
-		}
-	}
-	out := map[string]any{}
-	for k, val := range m {
-		out[k] = val
-	}
-	title := strings.TrimSpace(asString(out["title"]))
-	if title == "" {
-		title = "KISS Startpage"
-	}
-	out["title"] = title
-	if _, ok := out["themePresets"].([]any); !ok {
-		if out["themePresets"] == nil {
-			out["themePresets"] = []any{}
-		}
-	}
-	if _, ok := out["dashboards"].([]any); !ok {
-		out["dashboards"] = []any{}
-	}
-	return out
 }
 
 func asString(v any) string {
@@ -132,16 +113,10 @@ func asString(v any) string {
 func (a *app) getUsersPayload() map[string]any {
 	a.fileMu.Lock()
 	defer a.fileMu.Unlock()
-	v, ok := readJSONAny(a.cfg.UsersFile)
-	if !ok {
-		return map[string]any{"users": map[string]any{}}
-	}
-	m, ok := v.(map[string]any)
-	if !ok {
-		return map[string]any{"users": map[string]any{}}
-	}
+	v, _ := readJSONAny(a.cfg.UsersFile)
+	m, _ := v.(map[string]any)
 	if _, ok := m["users"].(map[string]any); !ok {
-		m["users"] = map[string]any{}
+		return nil
 	}
 	return m
 }
@@ -158,7 +133,7 @@ func (a *app) updateUsersPayload(update func(map[string]any) error) error {
 		return fmt.Errorf("invalid users payload")
 	}
 	if _, ok := payload["users"].(map[string]any); !ok {
-		payload["users"] = map[string]any{}
+		return errors.New("invalid users data")
 	}
 	if err := update(payload); err != nil {
 		return err
@@ -166,32 +141,8 @@ func (a *app) updateUsersPayload(update func(map[string]any) error) error {
 	return writeJSONAtomic(a.cfg.UsersFile, payload)
 }
 
-func (a *app) getConfigPayload() map[string]any {
-	a.fileMu.Lock()
-	defer a.fileMu.Unlock()
-	v, ok := readJSONAny(a.cfg.ConfigFile)
-	if !ok {
-		return normalizeConfig(nil)
-	}
-	return normalizeConfig(v)
-}
-
-func (a *app) saveConfigPayload(cfg any) (map[string]any, error) {
-	norm := normalizeConfig(cfg)
-	a.fileMu.Lock()
-	defer a.fileMu.Unlock()
-	if err := writeJSONAtomic(a.cfg.ConfigFile, norm); err != nil {
-		return nil, err
-	}
-	return norm, nil
-}
-
 func usersMap(payload map[string]any) map[string]any {
 	users, _ := payload["users"].(map[string]any)
-	if users == nil {
-		users = map[string]any{}
-		payload["users"] = users
-	}
 	return users
 }
 
@@ -265,10 +216,6 @@ func userRequiresPasswordChange(payload map[string]any, username string) bool {
 	return v
 }
 
-func (a *app) isPasswordChangeRequired(username string) bool {
-	return userRequiresPasswordChange(a.getUsersPayload(), username)
-}
-
 func clearPasswordChangeRequired(payload map[string]any, username string) bool {
 	rec, ok := usersMap(payload)[username].(map[string]any)
 	if !ok {
@@ -325,10 +272,8 @@ func (a *app) loadSessions() {
 	}
 }
 
-func (a *app) saveSessionsLocked() {
-	if err := writeJSONAtomic(a.cfg.SessionsFile, a.sessions); err != nil {
-		log.Printf("warn: could not save sessions: %v", err)
-	}
+func (a *app) saveSessionsLocked() error {
+	return writeJSONAtomic(a.cfg.SessionsFile, a.sessions)
 }
 
 func (a *app) pruneSessionsLocked() {
@@ -353,7 +298,10 @@ func (a *app) createSession(username string) (string, error) {
 		Username: username,
 		Expires:  time.Now().Unix() + int64(a.cfg.SessionTTLSeconds),
 	}
-	a.saveSessionsLocked()
+	if err := a.saveSessionsLocked(); err != nil {
+		delete(a.sessions, token)
+		return "", err
+	}
 	return token, nil
 }
 
@@ -372,18 +320,26 @@ func (a *app) resolveSessionUsername(r *http.Request) string {
 	return s.Username
 }
 
-func (a *app) removeSession(r *http.Request) {
+func (a *app) removeSession(r *http.Request) error {
 	cookie, err := r.Cookie(a.cfg.SessionCookieName)
 	if err != nil || cookie == nil || cookie.Value == "" {
-		return
+		return nil
 	}
 	a.sessMu.Lock()
+	defer a.sessMu.Unlock()
+	session, exists := a.sessions[cookie.Value]
+	if !exists {
+		return nil
+	}
 	delete(a.sessions, cookie.Value)
-	a.saveSessionsLocked()
-	a.sessMu.Unlock()
+	if err := a.saveSessionsLocked(); err != nil {
+		a.sessions[cookie.Value] = session
+		return err
+	}
+	return nil
 }
 
-func (a *app) updateSessionUsername(oldUsername, newUsername string) {
+func (a *app) updateSessionUsername(oldUsername, newUsername string) error {
 	a.sessMu.Lock()
 	defer a.sessMu.Unlock()
 	a.pruneSessionsLocked()
@@ -397,11 +353,12 @@ func (a *app) updateSessionUsername(oldUsername, newUsername string) {
 		changed = true
 	}
 	if changed {
-		a.saveSessionsLocked()
+		return a.saveSessionsLocked()
 	}
+	return nil
 }
 
-func (a *app) revokeOtherUserSessions(r *http.Request, username string) {
+func (a *app) revokeOtherUserSessions(r *http.Request, username string) error {
 	currentToken := ""
 	if cookie, err := r.Cookie(a.cfg.SessionCookieName); err == nil && cookie != nil {
 		currentToken = cookie.Value
@@ -416,8 +373,9 @@ func (a *app) revokeOtherUserSessions(r *http.Request, username string) {
 		}
 	}
 	if changed {
-		a.saveSessionsLocked()
+		return a.saveSessionsLocked()
 	}
+	return nil
 }
 
 func requestUsesHTTPS(r *http.Request) bool {
@@ -480,31 +438,38 @@ func redirectNoStore(w http.ResponseWriter, location string, status int) {
 	w.WriteHeader(status)
 }
 
-func readJSONBody(r *http.Request) (map[string]any, bool, bool) {
+const maxJSONBytes = 10 << 20
+
+func readJSONBody(w http.ResponseWriter, r *http.Request) (map[string]any, error) {
 	if r.Body == nil {
-		return map[string]any{}, true, false
+		return map[string]any{}, nil
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBytes)
 	defer r.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 10<<20))
+	raw, err := io.ReadAll(r.Body)
 	if err != nil {
-		return nil, false, false
+		return nil, err
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
-		return map[string]any{}, true, false
+		return map[string]any{}, nil
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, false, true
+		return nil, err
 	}
 	if payload == nil {
 		payload = map[string]any{}
 	}
-	return payload, true, false
+	return payload, nil
 }
 
 func (a *app) requireAuth(w http.ResponseWriter, r *http.Request, requirePasswordChanged bool) (string, bool) {
 	username := a.resolveSessionUsername(r)
 	usersPayload := a.getUsersPayload()
+	if usersPayload == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"message": "Cannot read accounts."})
+		return "", false
+	}
 	if username == "" || usersMap(usersPayload)[username] == nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"message": "Authentication required."})
 		return "", false

@@ -88,8 +88,10 @@ type iconSearchResult struct {
 }
 
 type iconCache struct {
-	FetchedAt int64
-	Items     []selfhstIcon
+	mu      sync.Mutex
+	ready   chan struct{}
+	expires time.Time
+	items   []selfhstIcon
 }
 
 type app struct {
@@ -98,7 +100,6 @@ type app struct {
 	fileMu   sync.Mutex
 	sessMu   sync.Mutex
 	sessions map[string]sessionInfo
-	iconMu   sync.Mutex
 	iconIdx  iconCache
 	dashIdx  iconCache
 }

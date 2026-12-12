@@ -101,11 +101,11 @@ func TestWebsiteIconDiscoveryAndImport(t *testing.T) {
 	defer server.Close()
 
 	a, _ := newAuthenticatedTestApp(t, server.URL)
-	items, err := a.searchWebsiteIcons([]string{server.URL})
+	items, err := a.searchWebsiteIcons(t.Context(), []string{server.URL})
 	if err != nil || len(items) != 1 || !strings.HasSuffix(items[0].Reference, "/site-icon.svg") {
 		t.Fatalf("unexpected website results: %#v err=%v", items, err)
 	}
-	imported, status, err := a.fetchWebsiteIconData(items[0].Reference)
+	imported, status, err := a.fetchWebsiteIconData(t.Context(), items[0].Reference)
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("website import failed: status=%d err=%v", status, err)
 	}
@@ -226,7 +226,7 @@ func TestLimitedFetchRetriesTransientUpstreamErrors(t *testing.T) {
 	defer server.Close()
 
 	a, _ := newAuthenticatedTestApp(t, server.URL)
-	raw, contentType, status, err := a.fetchLimitedWithRetry(server.URL, "image/png", 1024, 2*time.Second, 3)
+	raw, contentType, status, err := a.fetchLimitedWithRetry(t.Context(), server.URL, "image/png", 1024, 2*time.Second, 3)
 	if err != nil || status != http.StatusOK || contentType != "image/png" || len(raw) == 0 {
 		t.Fatalf("expected retry to recover, status=%d contentType=%q err=%v", status, contentType, err)
 	}

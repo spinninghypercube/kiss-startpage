@@ -29,28 +29,30 @@ func (a *app) handleGET(w http.ResponseWriter, r *http.Request, path string) {
 		return
 	}
 	switch path {
-	case "/health":
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	case "/health", "/api/config":
+		a.handleReadConfig(w, path == "/health")
 		return
 	case "/api/version":
 		writeJSON(w, http.StatusOK, map[string]any{"version": appVersion})
 		return
-	case "/api/config":
-		writeJSON(w, http.StatusOK, map[string]any{"config": a.getConfigPayload()})
-		return
 	case "/api/auth/status":
+		users := a.getUsersPayload()
+		if users == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"message": "Cannot read accounts."})
+			return
+		}
 		username := a.resolveSessionUsername(r)
-		if username != "" {
+		if username != "" && usersMap(users)[username] != nil {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"authenticated":      true,
 				"username":           username,
-				"mustChangePassword": a.isPasswordChangeRequired(username),
+				"mustChangePassword": userRequiresPasswordChange(users, username),
 			})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"authenticated": false,
-			"setupRequired": !hasAnyUsers(a.getUsersPayload()),
+			"setupRequired": !hasAnyUsers(users),
 		})
 		return
 	case "/api/icons/sources":
@@ -83,12 +85,13 @@ func (a *app) handleGET(w http.ResponseWriter, r *http.Request, path string) {
 }
 
 func (a *app) handlePOST(w http.ResponseWriter, r *http.Request, path string) {
-	payload, ok, invalid := readJSONBody(r)
-	if !ok {
-		if invalid {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"message": "Invalid JSON body."})
+	payload, err := readJSONBody(w, r)
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"message": "Request exceeds 10 MiB. Remove or shrink embedded icons."})
 		} else {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"message": "Failed to read request body."})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"message": "Invalid JSON body."})
 		}
 		return
 	}
@@ -98,7 +101,10 @@ func (a *app) handlePOST(w http.ResponseWriter, r *http.Request, path string) {
 	case "/api/login":
 		a.handleLogin(w, r, payload)
 	case "/api/logout":
-		a.removeSession(r)
+		if err := a.removeSession(r); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"message": "Could not end the session."})
+			return
+		}
 		a.clearSessionCookie(w, r)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	case "/api/config":
@@ -182,6 +188,10 @@ func (a *app) handleLogin(w http.ResponseWriter, r *http.Request, payload map[st
 		return
 	}
 	usersPayload := a.getUsersPayload()
+	if usersPayload == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"message": "Cannot read accounts."})
+		return
+	}
 	if !hasAnyUsers(usersPayload) {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"message":       "No admin account configured yet. Complete first-time setup.",
@@ -204,28 +214,6 @@ func (a *app) handleLogin(w http.ResponseWriter, r *http.Request, payload map[st
 		"ok":                 true,
 		"username":           username,
 		"mustChangePassword": userRequiresPasswordChange(usersPayload, username),
-	})
-}
-
-func (a *app) handleSaveConfig(w http.ResponseWriter, r *http.Request, payload map[string]any) {
-	username, ok := a.requireAuth(w, r, true)
-	if !ok {
-		return
-	}
-	cfg, hasCfg := payload["config"]
-	if !hasCfg {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"message": "Missing config payload."})
-		return
-	}
-	saved, err := a.saveConfigPayload(cfg)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"message": "Failed to save config."})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"savedBy": username,
-		"config":  saved,
 	})
 }
 
@@ -275,7 +263,10 @@ func (a *app) handleChangeUsername(w http.ResponseWriter, r *http.Request, paylo
 		return
 	}
 	if newUsername != username {
-		a.updateSessionUsername(username, newUsername)
+		if err := a.updateSessionUsername(username, newUsername); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"message": "Username updated but sessions could not be saved. Log in again."})
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "username": newUsername})
 }
@@ -321,6 +312,9 @@ func (a *app) handleChangePassword(w http.ResponseWriter, r *http.Request, paylo
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"message": "Current password is incorrect."})
 		return
 	}
-	a.revokeOtherUserSessions(r, username)
+	if err := a.revokeOtherUserSessions(r, username); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"message": "Password changed but session revocation could not be saved."})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mustChangePassword": false})
 }

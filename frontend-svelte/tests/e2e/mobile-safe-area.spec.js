@@ -22,6 +22,7 @@ async function setSafeAreas(page, values) {
 test('mobile content respects portrait and landscape iPhone safe areas', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
+  await expect(page.locator('.toolbar')).toBeVisible();
   await setSafeAreas(page, { top: 59, right: 0, bottom: 34, left: 0 });
 
   const portrait = await page.locator('.section').evaluate((element) => {

@@ -1,28 +1,32 @@
 <script>
   import { onDestroy, onMount, tick } from 'svelte';
   import './styles/startpage.css';
-  import './styles/edit.css';
-  import { StartpageCommon } from './lib/startpage-common.js';
+  import { preferences } from './lib/startpage-common.js';
+  import { api } from './lib/api.js';
   import { applyThemeCssVars } from './lib/theme.js';
   import { createConfigSaves } from './lib/config-saves.js';
-  import LoginView from './components/LoginView.svelte';
-  import AccountPane from './components/AccountPane.svelte';
   import DashboardToolbar from './components/DashboardToolbar.svelte';
   import StartpageView from './components/StartpageView.svelte';
-  import DashboardEditor from './components/DashboardEditor.svelte';
 
   // Root-owned server data and navigation. Components edit this configuration;
-  // only the root replaces it or accepts a current save acknowledgement.
+  // acknowledgements advance the saved revision without replacing live drafts.
   let config = { title: 'KISS Startpage', theme: {}, dashboards: [], themePresets: [] };
-  let activeTabId = StartpageCommon.getActiveStartpageId();
+  let activeTabId = preferences.getTab();
   let activeTab = null;
-  let currentLinkMode = StartpageCommon.getLinkMode();
+  let currentLinkMode = preferences.getMode();
   let loading = true;
   let loadError = '';
   let editMode = false;
   let appVersion = '';
   let startpageView;
   let editor;
+  let tools;
+  let navigation = 0;
+  let saving = false;
+  let dirty = false;
+  let saveError;
+  let logoutFailed = false;
+  let signingOut = false;
   let draftSync = 0;
 
   // Session UI is shared by the toolbar, login and account components.
@@ -38,23 +42,42 @@
 
   const configSaves = createConfigSaves({
     getConfig: () => config,
-    onSaved(saved) {
-      config = StartpageCommon.normalizeConfig(saved);
-      ensureActiveTab();
-      draftSync += 1;
-    },
+    onSaving() { saving = true; saveError = null; },
+    onSaved() { dirty = false; saving = false; saveError = null; },
     onError(error) {
-      console.error(error);
-      showMessage('Failed to save changes. Your edits are still open.', 'is-danger');
+      saving = false;
+      saveError = error;
     }
   });
 
   function changeConfig({ save = true, debounce = false } = {}) {
-    config = StartpageCommon.clone(config);
+    if (loading || loadError || !authenticated) return Promise.reject(new Error('Dashboard is unavailable.'));
+    config = { ...config };
+    dirty = true;
     configSaves.changed();
     if (!save) return;
     if (debounce) { configSaves.debounce(); return; }
     return configSaves.flush();
+  }
+
+  function retrySave() {
+    configSaves.flush().catch(() => {}); // persistent error is displayed alongside the edit switch
+  }
+
+  function downloadDraft() {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(config, null, 2)], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'kiss-dashboard-draft.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function warnIfDirty(event) {
+    if (configSaves.pending()) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
   }
 
   function clearMessageTimer() {
@@ -73,40 +96,17 @@
     if (messageVisible) messageTimer = setTimeout(hideMessage, 2000);
   }
 
-  function ensureActiveTab() {
-    if (!Array.isArray(config.dashboards) || !config.dashboards.length) {
-      config.dashboards = [{
-        id: StartpageCommon.createId('tab'), label: 'Startpage 1',
-        enableInternalLinks: false, openLinksInNewTab: true,
-        showLinkModeToggle: true, themePresets: [], groups: []
-      }];
-    }
-    if (!activeTabId || !config.dashboards.some((tab) => tab.id === activeTabId)) {
-      activeTabId = config.dashboards[0].id;
-    }
-  }
-
-  function getValidStartpageId(requestedId) {
-    const dashboards = Array.isArray(config?.dashboards) ? config.dashboards : [];
-    if (!dashboards.length) return '';
-    if (requestedId && dashboards.some((tab) => tab.id === requestedId)) return requestedId;
-    const saved = StartpageCommon.getActiveStartpageId();
-    if (saved && dashboards.some((tab) => tab.id === saved)) return saved;
-    return dashboards[0].id;
-  }
-
   function setActiveTab(tabId) {
     hideMessage();
-    activeTabId = getValidStartpageId(tabId);
-    ensureActiveTab();
-    StartpageCommon.setActiveStartpageId(activeTabId);
+    activeTabId = config.dashboards.some(tab => tab.id === tabId) ? tabId : config.dashboards[0].id;
+    preferences.setTab(activeTabId);
     accountPaneOpen = false;
     if (editMode) draftSync += 1;
   }
 
   function setLinkMode(mode) {
     currentLinkMode = mode === 'internal' ? 'internal' : 'external';
-    StartpageCommon.setLinkMode(currentLinkMode);
+    preferences.setMode(currentLinkMode);
   }
 
   function applyPageTitle() {
@@ -117,11 +117,10 @@
     loading = true;
     loadError = '';
     try {
-      config = StartpageCommon.normalizeConfig(await StartpageCommon.getConfig());
-      configSaves.reset();
-      activeTabId = getValidStartpageId('');
-      ensureActiveTab();
-      StartpageCommon.setActiveStartpageId(activeTabId);
+      const loaded = await api.getConfig();
+      config = loaded.config;
+      configSaves.reset(loaded.revision);
+      setActiveTab(activeTabId);
       applyPageTitle();
     } catch (error) {
       console.error(error);
@@ -129,13 +128,20 @@
     } finally {
       loading = false;
     }
+    if (!loadError) await followLocation();
   }
 
-  async function enterEditMode() {
-    if (window.history?.pushState) window.history.pushState(null, '', '/edit');
-    editMode = true;
+  async function enterEditMode(push = true) {
+    if (loading || loadError || editMode) return;
+    const request = ++navigation;
+    if (push) history.pushState(null, '', '/edit');
     try {
-      const status = await StartpageCommon.getAuthStatus();
+      tools ??= await import('./lib/editor.js');
+      if (request !== navigation) return;
+      editMode = true;
+      if (!appVersion) api.fetchVersion().then(version => { appVersion = version; });
+      const status = await api.getAuthStatus();
+      if (request !== navigation) return;
       if (!status?.authenticated) {
         authSetupRequired = Boolean(status?.setupRequired);
         authenticated = false;
@@ -147,42 +153,66 @@
       draftSync += 1;
       if (authMustChangePassword) accountPaneOpen = true;
     } catch (error) {
-      console.error(error);
+      if (request !== navigation) return;
+      if (!tools) {
+        loadError = 'The editor could not be loaded. Reload the page to try again.';
+        return;
+      }
       showMessage('Admin API unavailable. Check backend service.', 'is-danger');
     }
   }
 
-  async function exitEditMode() {
+  async function exitEditMode(push = true) {
+    const request = ++navigation;
+    if (editMode) document.activeElement?.blur();
     try {
       await configSaves.flush();
     } catch (error) {
-      console.error(error);
+      if (!push && request === navigation) history.replaceState(null, '', '/edit');
       showMessage('Failed to save changes. Edit mode remains open.', 'is-danger');
       return false;
     }
-    if (window.history?.pushState) window.history.pushState(null, '', '/');
+    if (request !== navigation) return false;
+    if (push) history.pushState(null, '', '/');
     editMode = false;
     authenticated = false;
     accountPaneOpen = false;
+    logoutFailed = false;
     hideMessage();
     return true;
   }
 
   async function toggleEditMode() {
+    if (signingOut) return;
     if (editMode) await exitEditMode();
     else await enterEditMode();
   }
 
+  async function followLocation() {
+    if (loading || loadError) return;
+    if (/^\/edit\/?$/.test(location.pathname)) {
+      if (editMode) navigation += 1;
+      else await enterEditMode(false);
+    } else if (await exitEditMode(false)) {
+      await tick();
+      startpageView?.focusSearch();
+    }
+  }
+
   async function logoutSubmit() {
     hideMessage();
+    signingOut = true;
     try {
       await configSaves.flush();
     } catch (error) {
-      console.error(error);
+      signingOut = false;
       showMessage('Failed to save changes. Log out cancelled.', 'is-danger');
       return;
     }
-    try { await StartpageCommon.logout(); } catch (error) { console.warn(error); }
+    try { await api.logout(); } catch {
+      logoutFailed = true;
+      return;
+    } finally { signingOut = false; }
     authUser = '';
     await exitEditMode();
   }
@@ -192,7 +222,8 @@
     authMustChangePassword = Boolean(event.detail.mustChangePassword);
     authSetupRequired = false;
     authenticated = true;
-    draftSync += 1;
+    if (saveError?.status === 401) retrySave();
+    else draftSync += 1;
     if (authMustChangePassword) accountPaneOpen = true;
   }
 
@@ -210,19 +241,15 @@
     const pathname = window.location.pathname || '/';
     if (pathname === '/index.html' && window.history?.replaceState) window.history.replaceState(null, '', '/');
     else if (/^\/(?:edit\.html|admin(?:\.html)?)/.test(pathname) && window.history?.replaceState) window.history.replaceState(null, '', '/edit');
-    const startInEditMode = /^\/edit\/?$/.test(window.location.pathname);
-    loadConfig().then(async () => {
-      if (startInEditMode) { enterEditMode(); return; }
-      await tick();
-      startpageView?.focusSearch();
-    });
-    StartpageCommon.fetchVersion().then(version => { appVersion = version; });
+    loadConfig();
   });
 
-  $: { config; activeTabId; ensureActiveTab(); activeTab = config.dashboards.find((tab) => tab.id === activeTabId) || null; }
+  $: activeTab = config.dashboards.find((tab) => tab.id === activeTabId) || null;
   $: applyThemeCssVars(config.theme);
   $: { loading; activeTab; config; if (!loading && activeTab && !editMode) applyPageTitle(); }
 </script>
+
+<svelte:window on:popstate={followLocation} on:beforeunload={warnIfDirty} />
 
 <svelte:head>
   <style data-kiss-route="native-hover">
@@ -234,16 +261,18 @@
 </svelte:head>
 
 <section class="section">
-  <div class={editMode ? 'admin-shell' : 'startpage-shell'}>
+  <div class={editMode ? 'admin-shell' : 'startpage-shell'} inert={signingOut}>
     {#if editMode}
       <div id="messageBox" class={`notification ${messageVisible ? '' : 'is-hidden'} ${messageTone}`.trim()}>{messageText}</div>
     {/if}
 
+    {#if !loading && !loadError}
     <DashboardToolbar
       dashboards={config.dashboards}
       {activeTabId}
       {editMode}
       {authenticated}
+      sortableTabs={tools?.sortableTabs}
       internalLinksEnabled={Boolean(activeTab?.enableInternalLinks)}
       {currentLinkMode}
       onSelectTab={setActiveTab}
@@ -252,12 +281,35 @@
       onLinkModeChange={setLinkMode}
       onConfigChange={changeConfig}
       {showMessage}
-    />
+    >
+      {#if editMode && authenticated}
+        <span class="save-state" role="status">{saving ? 'Saving…' : dirty ? 'Not saved' : 'Saved'}</span>
+      {/if}
+    </DashboardToolbar>
+    {/if}
+
+    {#if saveError}
+      <div class="notification is-warning" role="alert">
+        {saveError.status === 401 ? 'Log in again to save your edits.' : saveError.message}
+        {#if saveError.status === 409 || saveError.status === 428}
+          <button type="button" class="button is-small" on:click={downloadDraft}>Download my draft</button>
+          <button type="button" class="button is-small" on:click={() => location.reload()}>Reload server version</button>
+        {:else if saveError.status !== 401}
+          <button type="button" class="button is-small" on:click={retrySave}>Retry save</button>
+        {/if}
+      </div>
+    {/if}
+    {#if logoutFailed}
+      <div class="notification is-danger" role="alert">Log out failed. Your session may still be active.
+        <button type="button" class="button is-small" on:click={logoutSubmit}>Retry log out</button>
+      </div>
+    {/if}
 
     <StartpageView
       bind:this={startpageView}
       {editMode}
       dashboard={activeTab}
+      dashboards={config.dashboards}
       theme={config.theme}
       {currentLinkMode}
       {loading}
@@ -279,11 +331,12 @@
       </div>
     {/if}
 
-    {#if editMode && !authenticated}
-      <LoginView bind:authSetupRequired {showMessage} on:loginsuccess={handleLoginSuccess} />
+    {#if editMode && (!authenticated || saveError?.status === 401)}
+      <svelte:component this={tools.LoginView} bind:authSetupRequired {showMessage} on:loginsuccess={handleLoginSuccess} />
     {/if}
 
-    <DashboardEditor
+    {#if tools}
+    <svelte:component this={tools.DashboardEditor}
       bind:this={editor}
       {config}
       {activeTabId}
@@ -291,20 +344,20 @@
       {authenticated}
       {draftSync}
       onConfigChange={changeConfig}
-      onActiveTabChange={(tabId) => (activeTabId = tabId)}
+      onActiveTabChange={setActiveTab}
       {showMessage}
     >
-      <AccountPane
+      <svelte:component this={tools.AccountPane}
         slot="account"
         open={accountPaneOpen}
         {authUser}
         {authMustChangePassword}
-        {showMessage}
         on:close={() => (accountPaneOpen = false)}
         on:usernamechanged={(e) => { authUser = e.detail.user; }}
         on:passwordchanged={(e) => { authMustChangePassword = Boolean(e.detail.mustChangePassword); if (!authMustChangePassword) accountPaneOpen = false; }}
       />
-    </DashboardEditor>
+    </svelte:component>
+    {/if}
 
     {#if appVersion && editMode}
       <div class="app-version-badge">v{appVersion}</div>

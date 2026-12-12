@@ -1,8 +1,13 @@
 <script>
   import { flip } from 'svelte/animate';
-  import { StartpageCommon, decorateGroups } from '../lib/startpage-common.js';
-  import { contrastBorder, normalizeHexColor, normalizeHexColorLoose } from '../lib/theme.js';
-  import { DND_FLIP_DURATION_MS, moveItem, sortableButtons, sortableGroups } from '../lib/sortable.js';
+  import { tick } from 'svelte';
+  import { dialog } from '../lib/dialog.js';
+  import { MAX_CONFIG_BYTES } from '../lib/api.js';
+  import { makeSafeTabId, createId } from '../lib/config.js';
+  import { decorateGroups } from '../lib/startpage-common.js';
+  import { THEME_DEFAULTS, contrastBorder, normalizeHexColor, normalizeHexColorLoose } from '../lib/theme.js';
+  import { sortableButtons, sortableGroups } from '../lib/sortable.js';
+  import { DND_FLIP_DURATION_MS, moveDirection, moveItem } from '../lib/reorder.js';
   import ButtonModal from './ButtonModal.svelte';
   import TabSettings from './TabSettings.svelte';
 
@@ -14,8 +19,6 @@
   export let onConfigChange;
   export let onActiveTabChange;
   export let showMessage;
-
-  const DEFAULT_BUTTON_COLOR_OPTIONS = StartpageCommon.getDefaultButtonColorOptions();
 
   // Retain the last suggested/submitted preset name across editor remounts,
   // but not an unsubmitted name typed only inside ThemeEditor.
@@ -30,6 +33,8 @@
     confirmLabel: 'Add Group', confirmTone: 'is-link'
   };
   let buttonModalOpen = false;
+  let entryBudget = 0;
+  let actionError = '';
   let buttonModalIsNew = false;
   let buttonModalGroupId = '';
   let buttonModalButtonId = '';
@@ -52,7 +57,7 @@
   }
 
   function getGroupButtonSolidColor(group) {
-    return normalizeHexColor(group?.buttonSolidColor) || normalizeHexColor(config.theme.buttonSolidColor) || DEFAULT_BUTTON_COLOR_OPTIONS.buttonSolidColor;
+    return normalizeHexColor(group?.buttonSolidColor) || normalizeHexColor(config.theme.buttonSolidColor) || THEME_DEFAULTS.buttonSolidColor;
   }
 
   function setGroupButtonSolidColor(group, value, commit = false) {
@@ -62,6 +67,7 @@
   }
 
   function openActionModal(options) {
+    actionError = '';
     actionModal = { ...actionModal, ...options, open: true };
   }
 
@@ -119,7 +125,7 @@
 
     if (mode === 'add-tab') {
       const label = (actionModal.titleValue || '').trim() || `Tab ${config.dashboards.length + 1}`;
-      const dashboard = { id: StartpageCommon.makeSafeTabId(label), label, enableInternalLinks: false, openLinksInNewTab: true, showLinkModeToggle: true, themePresets: [], groups: [] };
+      const dashboard = { id: makeSafeTabId(label), label, enableInternalLinks: false, openLinksInNewTab: true, showLinkModeToggle: true, themePresets: [], groups: [] };
       const existingIds = new Set(config.dashboards.map((tab) => tab.id));
       let id = dashboard.id; let n = 2;
       while (!id || existingIds.has(id)) { id = `${dashboard.id || 'tab'}-${n}`; n += 1; }
@@ -128,10 +134,10 @@
       onActiveTabChange(dashboard.id);
     } else if (mode === 'add-group') {
       const title = (actionModal.titleValue || '').trim();
-      if (!title) { showMessage('Group title cannot be empty.', 'is-danger'); return; }
+      if (!title) { actionError = 'Group title cannot be empty.'; return; }
       const dashboard = getActiveTab();
       if (!dashboard) { closeActionModal(); showMessage('Tab not found.', 'is-danger'); return; }
-      dashboard.groups.push({ id: StartpageCommon.createId('group'), title, groupEnd: true, entries: [] });
+      dashboard.groups.push({ id: createId('group'), title, groupEnd: true, entries: [] });
     } else if (mode === 'delete-group') {
       const dashboard = config.dashboards[getTabIndex(actionModal.tabId)];
       if (!dashboard) { closeActionModal(); showMessage('Tab not found.', 'is-danger'); return; }
@@ -171,45 +177,27 @@
     }
     buttonModalIsNew = !buttonId;
     buttonModalGroupId = groupId;
-    buttonModalButtonId = buttonId || '';
+    buttonModalButtonId = buttonId || createId('button');
     buttonModalInitialData = {
       name: buttonEntry?.name || '', icon: buttonEntry?.icon || '',
       externalUrl: buttonEntry?.links?.external || '', internalUrl: buttonEntry?.links?.internal || '',
       iconData: buttonEntry?.iconData || '', iconMeta: buttonEntry?.iconMeta || null
     };
+    const bytes = new Blob([JSON.stringify({ config, revision: '0'.repeat(64) })]).size;
+    // Measure the rest of the dashboard once; typing only remeasures the draft.
+    entryBudget = MAX_CONFIG_BYTES - bytes + (buttonEntry
+      ? new Blob([JSON.stringify(buttonEntry)]).size
+      : group.entries.length ? -1 : 0);
     buttonModalOpen = true;
-  }
-
-  function findButtonPosition(dashboard, buttonId) {
-    for (let groupIndex = 0; groupIndex < dashboard.groups.length; groupIndex += 1) {
-      const buttonIndex = dashboard.groups[groupIndex].entries.findIndex((entry) => entry.id === buttonId);
-      if (buttonIndex >= 0) return { groupIndex, buttonIndex };
-    }
-    return null;
   }
 
   async function handleButtonModalSave(event) {
     showMessage('');
-    const data = event.detail;
-    const dashboard = getActiveTab();
-    if (!dashboard) { showMessage('Tab not found.', 'is-danger'); return; }
-    let groupIndex = dashboard.groups.findIndex((group) => group.id === data.groupId);
-    if (groupIndex < 0) { showMessage('Group not found.', 'is-danger'); return; }
-    let buttonEntry;
-    if (data.isNew) {
-      buttonEntry = { id: StartpageCommon.createId('button'), name: '', icon: '', iconData: '', iconMeta: null, links: { external: '', internal: '' } };
-    } else {
-      const position = findButtonPosition(dashboard, data.buttonId);
-      if (!position) { showMessage('Button not found.', 'is-danger'); return; }
-      groupIndex = position.groupIndex;
-      buttonEntry = dashboard.groups[position.groupIndex].entries[position.buttonIndex];
-    }
-    buttonEntry.name = data.name; buttonEntry.icon = data.icon;
-    buttonEntry.links = buttonEntry.links && typeof buttonEntry.links === 'object' ? buttonEntry.links : {};
-    buttonEntry.links.external = data.externalUrl; buttonEntry.links.internal = data.internalUrl;
-    buttonEntry.iconData = data.iconData;
-    buttonEntry.iconMeta = data.iconMeta || null;
-    if (data.isNew) dashboard.groups[groupIndex].entries.push(buttonEntry);
+    const group = getActiveTab()?.groups.find(item => item.id === buttonModalGroupId);
+    if (!group) { showMessage('Group not found.', 'is-danger'); return; }
+    const index = buttonModalIsNew ? group.entries.length : group.entries.findIndex(entry => entry.id === buttonModalButtonId);
+    if (index < 0) { showMessage('Button not found.', 'is-danger'); return; }
+    group.entries[index] = event.detail;
     buttonModalOpen = false;
     await onConfigChange();
   }
@@ -232,21 +220,33 @@
     const source = dashboard?.groups?.find((group) => group.id === event.from?.dataset?.groupId);
     const target = dashboard?.groups?.find((group) => group.id === event.to?.dataset?.groupId);
     if (!source || !target || event.oldDraggableIndex == null || event.newDraggableIndex == null) return;
-    if (source === target) {
-      if (!moveItem(source.entries, event.oldDraggableIndex, event.newDraggableIndex)) return;
-    } else {
-      const [entry] = source.entries.splice(event.oldDraggableIndex, 1);
-      if (!entry) return;
-      target.entries.splice(event.newDraggableIndex, 0, entry);
-    }
+    if (!moveItem(source.entries, event.oldDraggableIndex, event.newDraggableIndex, target.entries)) return;
     saveDndChange('Failed to reorder buttons.');
+  }
+
+  async function moveButton(event, groupIndex, index) {
+    const direction = moveDirection(event);
+    if (!direction) return;
+    const source = dashboard.groups[groupIndex];
+    const target = event.shiftKey ? dashboard.groups[groupIndex + direction] : source;
+    if (!target) return;
+    const next = target === source ? index + direction : target.entries.length;
+    if (!moveItem(source.entries, index, next, target.entries)) return;
+    saveDndChange('Failed to reorder buttons.');
+    await tick();
+    const row = document.querySelectorAll('#groupsEditor [data-button-sort-container]')[dashboard.groups.indexOf(target)];
+    row?.querySelectorAll('.entry-preview-button')[next]?.focus();
   }
 
   $: enabled = editMode && authenticated;
   $: { config; activeTabId; dashboard = getActiveTab(); }
   $: editorGroups = enabled ? decorateGroups(dashboard, config.theme) : [];
-  $: themeButtonMode = StartpageCommon.normalizeButtonColorMode(config.theme.buttonColorMode);
-  $: if (!editMode) showThemeEditor = false;
+  $: themeButtonMode = config.theme.buttonColorMode;
+  $: if (!editMode) {
+    showThemeEditor = false;
+    buttonModalOpen = false;
+    closeActionModal();
+  }
 </script>
 
 {#if enabled}
@@ -264,7 +264,7 @@
     />
 
     <div id="groupsEditor" use:sortableGroups={reorderGroups}>
-      {#each editorGroups as row (row.group.id)}
+      {#each editorGroups as row, groupIndex (row.group.id)}
         <section
           class={`box group-box ${row.group.groupEnd ? 'group-end' : ''}`.trim()}
           data-group-sort-item=""
@@ -273,10 +273,14 @@
         >
           <div class="group-head">
             <div class="group-head-main">
-              <button type="button" class="drag-handle group-drag-handle" title={`Drag to reorder group ${row.group.title || 'group'}`} aria-label={`Drag to reorder group ${row.group.title || 'group'}`}>⋮⋮</button>
+              <button type="button" class="drag-handle group-drag-handle" title="Drag or press Alt + Up/Down" aria-label={`Drag to reorder group ${row.group.title || 'group'}`}
+                on:keydown={(e) => {
+                  const direction = moveDirection(e);
+                  if (direction) reorderGroups({ oldDraggableIndex: groupIndex, newDraggableIndex: groupIndex + direction });
+                }}>⋮⋮</button>
               <input
                 type="text" class="input group-title-input" maxlength="80"
-                value={row.group.title} placeholder="Group title"
+                value={row.group.title} placeholder="Group title" aria-label="Group title"
                 on:keydown={(e)=> e.key === 'Enter' && e.currentTarget.blur()}
                 on:blur={(e)=> updateGroupTitle(row.group, e.currentTarget.value).catch((err) => { console.error(err); showMessage('Failed to update group title.', 'is-danger'); })}
               />
@@ -284,7 +288,7 @@
                 <div class="group-button-color-inline">
                   <span class="group-button-color-inline-label">Button Color</span>
                   <input type="color" aria-label={`Button color for group ${row.group.title || 'group'}`} value={getGroupButtonSolidColor(row.group)} style="border: 2px solid {contrastBorder(getGroupButtonSolidColor(row.group))};" on:input={(e)=> setGroupButtonSolidColor(row.group, e.currentTarget.value, false)} on:change={(e)=> setGroupButtonSolidColor(row.group, e.currentTarget.value, true)} />
-                  <input class="input" type="text" maxlength="7" inputmode="text" placeholder={DEFAULT_BUTTON_COLOR_OPTIONS.buttonSolidColor} value={getGroupButtonSolidColor(row.group)} on:keydown={(e)=> e.key === 'Enter' && e.currentTarget.blur()} on:input={(e)=> { const normalized = normalizeHexColorLoose(e.currentTarget.value); if (normalized) setGroupButtonSolidColor(row.group, normalized, false); }} on:blur={(e)=> setGroupButtonSolidColor(row.group, e.currentTarget.value, true)} aria-label={`Button color code for group ${row.group.title || 'group'}`} />
+                  <input class="input" type="text" maxlength="7" inputmode="text" placeholder={THEME_DEFAULTS.buttonSolidColor} value={getGroupButtonSolidColor(row.group)} on:keydown={(e)=> e.key === 'Enter' && e.currentTarget.blur()} on:input={(e)=> { const normalized = normalizeHexColorLoose(e.currentTarget.value); if (normalized) setGroupButtonSolidColor(row.group, normalized, false); }} on:blur={(e)=> setGroupButtonSolidColor(row.group, e.currentTarget.value, true)} aria-label={`Button color code for group ${row.group.title || 'group'}`} />
                 </div>
               {/if}
               <button type="button" class="button is-danger is-light is-small group-delete-btn" on:click={() => openDeleteGroupModal(row.group)}>Delete group</button>
@@ -292,29 +296,30 @@
           </div>
 
           <div class="columns is-mobile is-multiline entry-grid" data-button-sort-container="" data-group-id={row.group.id} use:sortableButtons={reorderButtons}>
-            {#each row.entries as cell (cell.entry.id)}
+            {#each row.entries as cell, index (cell.entry.id)}
               <div
-                class="column is-half-mobile is-one-third-tablet is-one-quarter-desktop"
+                class="column is-full-mobile is-one-third-tablet is-one-quarter-desktop"
                 data-button-sort-item=""
                 data-button-id={cell.entry.id}
               >
                 <div class="entry-admin-card">
                   <button
                     type="button" class="button is-fullwidth entry-preview-button"
-                    title={`Edit button: ${cell.entry.name}`}
+                    title="Edit · Alt + Up/Down to reorder · Alt + Shift + Up/Down to move between groups"
+                    on:keydown={(e) => moveButton(e, groupIndex, index)}
                     aria-label={`Edit button ${cell.entry.name}`}
                     style={`--entry-btn-base:${cell.color.base};--entry-btn-hover:${cell.color.hover};`}
                     on:click={() => openButtonModal(row.group.id, cell.entry.id)}
                   >
                     <span class="drag-handle button-drag-handle" title={`Drag to reorder button ${cell.entry.name || 'button'}`} aria-label={`Drag to reorder button ${cell.entry.name || 'button'}`}>⋮⋮</span>
-                    <span class="icon entry-icon">{#if cell.iconSrc}<img src={cell.iconSrc} alt={`${cell.entry.name} icon`} />{/if}</span>
+                    <span class="icon entry-icon">{#if cell.iconSrc}<img src={cell.iconSrc} alt="" />{/if}</span>
                     <span class="entry-label">{cell.entry.name}</span>
                     <span class="entry-preview-edit-icon" aria-hidden="true">✎</span>
                   </button>
                 </div>
               </div>
             {/each}
-            <div class="column is-half-mobile is-one-third-tablet is-one-quarter-desktop" data-entry-add-slot="">
+            <div class="column is-full-mobile is-one-third-tablet is-one-quarter-desktop" data-entry-add-slot="">
               <div class="entry-admin-card">
                 <button type="button" class="button is-fullwidth entry-add-button" title="Add button" aria-label="Add button" on:click={() => openButtonModal(row.group.id)}>+</button>
               </div>
@@ -337,8 +342,8 @@
     groupId={buttonModalGroupId}
     buttonId={buttonModalButtonId}
     initialData={buttonModalInitialData}
+    {entryBudget}
     internalLinksEnabled={Boolean(dashboard?.enableInternalLinks)}
-    {showMessage}
     on:close={() => (buttonModalOpen = false)}
     on:save={(e) => handleButtonModalSave(e).catch((err) => { console.error(err); showMessage('Failed to save button.', 'is-danger'); })}
     on:deleterequest={(e) => openDeleteButtonModal(e.detail.groupId, e.detail.buttonId, e.detail.buttonName)}
@@ -346,14 +351,17 @@
 
   <slot name="account" />
 
-  <div id="groupActionModal" class={`modal ${actionModal.open ? 'is-active' : ''}`.trim()}>
-    <button type="button" class="modal-background" aria-label="Close dialog" on:click={closeActionModal}></button>
+  <dialog id="groupActionModal" class="modal" class:is-active={actionModal.open} aria-label={actionModal.title}
+    use:dialog={{ open: actionModal.open, focus: actionModal.titleFieldVisible ? '#groupActionModalTitleInput' : 'footer button' }}
+    on:cancel|preventDefault={closeActionModal}>
+    <button type="button" tabindex="-1" class="modal-background" aria-label="Close dialog" on:click={closeActionModal}></button>
     <div class="modal-card">
       <header class="modal-card-head">
         <p class="modal-card-title">{actionModal.title}</p>
       </header>
       <section class="modal-card-body">
         <p class="mb-3">{actionModal.text}</p>
+        {#if actionError}<p role="alert">{actionError}</p>{/if}
         <div class={`field ${actionModal.titleFieldVisible ? '' : 'is-hidden'}`.trim()}>
           <label class="label" for="groupActionModalTitleInput">{actionModal.titleLabel}</label>
           <input id="groupActionModalTitleInput" class="input" type="text" maxlength="80" placeholder={actionModal.titlePlaceholder} bind:value={actionModal.titleValue} on:keydown={(e)=> { if (e.key === 'Enter') { e.preventDefault(); confirmActionModal().catch((err) => { console.error(err); showMessage('Action failed.', 'is-danger'); }); } }} />
@@ -366,5 +374,5 @@
         </div>
       </footer>
     </div>
-  </div>
+  </dialog>
 {/if}

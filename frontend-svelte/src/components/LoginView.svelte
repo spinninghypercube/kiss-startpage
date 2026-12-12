@@ -1,6 +1,6 @@
 <script>
   import { createEventDispatcher } from 'svelte';
-  import { StartpageCommon } from '../lib/startpage-common.js';
+  import { api } from '../lib/api.js';
 
   export let authSetupRequired = false;
   export let showMessage = () => {};
@@ -23,7 +23,7 @@
       return;
     }
     try {
-      const result = await StartpageCommon.login(username, password);
+      const result = await api.login(username, password);
       loginPassword = '';
       dispatch('loginsuccess', {
         user: result?.username || username,
@@ -58,7 +58,7 @@
       return;
     }
     try {
-      const result = await StartpageCommon.bootstrapAdmin(username, password);
+      const result = await api.bootstrapAdmin(username, password);
       bootstrapPassword = '';
       bootstrapConfirmPassword = '';
       dispatch('loginsuccess', {

@@ -28,6 +28,22 @@ current_is() {
   [[ -L "$root/current" && "$(readlink -f "$root/current")" == "$1" ]] &&
     cmp -s "$root/current/.release-commit" <(printf '%s\n' "$2")
 }
+prune_completed() {
+  local record name candidate
+  # Only successful, runtime-only releases receive a receipt. Do not infer
+  # ownership from the name of a directory or remove recovery archives.
+  mkdir -p "$state/completed" || return 1
+  touch "$state/completed/${release##*/}" || return 1
+  while IFS= read -r -d '' record; do
+    name=${record##*/}
+    [[ "$name" =~ ^[0-9a-f]{40}-[a-zA-Z0-9]{6}$ ]] || continue
+    candidate="$root/releases/$name"
+    [[ "$candidate" != "$release" && "$candidate" != "$previous" && ! -L "$candidate" ]] || continue
+    cmp -s "$candidate/.release-commit" <(printf '%s\n' "${name%-*}") || continue
+    current_is "$release" "$sha" || return 1
+    rm -rf -- "$candidate" && rm -f -- "$record" || return 1
+  done < <(find "$state/completed" -maxdepth 1 -type f -mtime +30 -print0)
+}
 repo="$state/repo.git"
 if [[ ! -d "$repo" ]]; then git init --bare "$repo"; git --git-dir="$repo" remote add origin https://github.com/spinninghypercube/kiss-startpage.git; fi
 git --git-dir="$repo" fetch --quiet origin refs/heads/main:refs/remotes/origin/main
@@ -65,6 +81,9 @@ finish() {
   if ((code)); then
     printf '%s\n' "$sha" > "$state/failed"
     if ((stopped)); then
+      if [[ -L "$root/.next" && "$(readlink "$root/.next")" == "$release" ]]; then
+        rm -f "$root/.next"
+      fi
       rollback_ok=1
       if systemctl stop kiss-startpage-api; then
         if ((switched)); then
@@ -74,16 +93,20 @@ finish() {
           fi
         fi
         if ((rollback_ok)) && [[ -n "$backup" ]]; then
-          if ! tar -xzf "$backup" --exclude=backup-meta.txt -C /var/lib/kiss-startpage; then
+          if ! tar -xzf "$backup" --no-overwrite-dir --exclude=./backup-meta.txt -C /var/lib/kiss-startpage ||
+            ! tar -dzf "$backup" --exclude=./backup-meta.txt -C /var/lib/kiss-startpage; then
             rollback_ok=0
             echo "Rollback data restoration failed; leaving service stopped." >&2
           fi
         fi
         if ((rollback_ok)); then
-          systemctl start kiss-startpage-api || rollback_ok=0
-          service_healthy || rollback_ok=0
-          [[ "$(readlink -f "$root/current")" == "$previous" ]] || rollback_ok=0
-          cmp -s "$root/current/.release-commit" <(printf '%s\n' "$previous_sha") || rollback_ok=0
+          if [[ "$(readlink -f "$root/current")" != "$previous" ]] ||
+            { [[ -n "$previous_sha" ]] && ! cmp -s "$root/current/.release-commit" <(printf '%s\n' "$previous_sha"); }; then
+            echo "Rollback identity verification failed; leaving service stopped." >&2
+            rollback_ok=0
+          elif ! systemctl start kiss-startpage-api || ! service_healthy; then
+            rollback_ok=0
+          fi
         fi
       else
         rollback_ok=0
@@ -104,28 +127,42 @@ git --git-dir="$repo" archive "$sha" | tar -xf - -C "$stage"
 (cd "$stage/backend-go" && go test ./... && go vet ./... && go build -trimpath -o kissdash-go .)
 (cd "$stage/frontend-svelte" && npm ci --no-fund --no-audit && npx playwright install chromium && npm run build && npm test)
 bash "$stage/maintainer/smoke-local.sh"
-printf '%s\n' "$sha" > "$stage/.release-commit"
-chmod -R a+rX "$stage"
+runtime="$stage/runtime"
+mkdir -p "$runtime/backend-go" "$runtime/frontend-svelte"
+mv "$stage/backend-go/kissdash-go" "$runtime/backend-go/"
+mv "$stage/frontend-svelte/dist" "$runtime/frontend-svelte/"
+mv "$stage/startpage-default-config.json" "$runtime/"
+printf '%s\n' "$sha" > "$runtime/.release-commit"
+chmod -R a+rX "$runtime"
 release="$root/releases/$sha-${stage##*-}"
-mv "$stage" "$release"
+mv -T "$runtime" "$release"
+test -s /var/lib/kiss-startpage/dashboard-config.json
+test -s /var/lib/kiss-startpage/users.json
 stopped=1
 systemctl stop kiss-startpage-api
-bash "$release/ops/backup.sh" --data-dir /var/lib/kiss-startpage --out-dir "$state/backups"
-backup=$(find "$state/backups" -maxdepth 1 -name 'kiss-startpage-backup-*.tar.gz' | sort | tail -1)
-test -n "$backup"
-tar -tzf "$backup" >/dev/null
+archive=$(bash "$stage/ops/backup.sh" --data-dir /var/lib/kiss-startpage --out-dir "$state/backups" --print-path)
+tar -tzf "$archive" ./dashboard-config.json ./users.json >/dev/null
+tar -dzf "$archive" --exclude=./backup-meta.txt -C /var/lib/kiss-startpage
+backup=$archive
+echo "Verified backup: $backup"
 if [[ ! -L "$root/current" ]]; then
- previous="$root/releases/pre-pull-$(date +%s)"
- mv "$root/current" "$previous"
+  old="$root/releases/pre-pull-${stage##*-}"
+  mv -T "$root/current" "$old"
+  previous=$old
+  switched=1
 fi
 ln -s "$release" "$root/.next"
 mv -Tf "$root/.next" "$root/current"
 switched=1
+current_is "$release" "$sha"
 systemctl start kiss-startpage-api
 service_healthy
 current_is "$release" "$sha"
-install -m 0755 "$release/ops/deploy-main.sh" /usr/local/libexec/kiss-startpage-deploy
-stopped=0
+install -m 0755 "$stage/ops/deploy-main.sh" /usr/local/libexec/kiss-startpage-deploy
+install -m 0755 "$stage/ops/backup.sh" "$stage/ops/restore.sh" "$state/"
+printf '%s\n' "$previous" > "$state/previous"
 printf '%s\n' "$sha" > "$state/active"
 rm -f "$state/failed"
+stopped=0
+prune_completed || echo "Release cleanup incomplete; inspect $state/completed." >&2
 echo "Activated $sha"

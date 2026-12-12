@@ -1,10 +1,17 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"html"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"mime"
 	"net/http"
@@ -14,7 +21,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 )
@@ -181,34 +187,42 @@ func (a *app) handleAllIconSearch(w http.ResponseWriter, r *http.Request, userna
 			searchableProviders = append(searchableProviders, providerID)
 		}
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	type result struct {
+		index int
+		group iconSearchGroup
+	}
 	groups := make([]iconSearchGroup, len(searchableProviders))
-	var wg sync.WaitGroup
+	results := make(chan result, len(groups))
 	for index, providerID := range searchableProviders {
-		index, providerID := index, providerID
-		provider, ok := iconProviderByID(providerID)
-		if !ok {
-			continue
-		}
-		groups[index] = iconSearchGroup{
+		provider, _ := iconProviderByID(providerID)
+		group := iconSearchGroup{
 			Provider: provider.ID,
 			Label:    provider.Label,
-			Status:   "loading",
+			Status:   "error",
+			Message:  "Source timed out.",
 			Items:    []iconSearchResult{},
 		}
-		wg.Add(1)
+		groups[index] = group
 		go func() {
-			defer wg.Done()
-			items, status, message, err := a.searchIconProvider(providerID, query, limit, contextURLs)
-			groups[index].Items = items
-			groups[index].Status = status
-			groups[index].Message = message
+			items, status, message, err := a.searchIconProvider(ctx, providerID, query, limit, contextURLs)
 			if err != nil {
-				groups[index].Status = "error"
-				groups[index].Message = err.Error()
+				message = "Source unavailable."
 			}
+			group.Items, group.Status, group.Message = items, status, message
+			results <- result{index, group}
 		}()
 	}
-	wg.Wait()
+collect:
+	for range groups {
+		select {
+		case item := <-results:
+			groups[item.index] = item.group
+		case <-ctx.Done():
+			break collect
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"query":            query,
 		"enabledProviders": enabled,
@@ -216,7 +230,7 @@ func (a *app) handleAllIconSearch(w http.ResponseWriter, r *http.Request, userna
 	})
 }
 
-func (a *app) searchIconProvider(providerID, query string, limit int, contextURLs []string) ([]iconSearchResult, string, string, error) {
+func (a *app) searchIconProvider(ctx context.Context, providerID, query string, limit int, contextURLs []string) ([]iconSearchResult, string, string, error) {
 	if providerID != "website" && len(strings.TrimSpace(query)) < 2 {
 		return []iconSearchResult{}, "idle", "Enter at least 2 characters.", nil
 	}
@@ -226,9 +240,9 @@ func (a *app) searchIconProvider(providerID, query string, limit int, contextURL
 	)
 	switch providerID {
 	case "iconify":
-		items, err = a.searchAllIconifyIcons(query, limit)
+		items, err = a.searchAllIconifyIcons(ctx, query, limit)
 	case "selfhst":
-		items, err = a.searchSelfhstIcons(query, limit)
+		items, err = a.searchSelfhstIcons(ctx, query, limit)
 		for index := range items {
 			items[index].Provider = "selfhst"
 			items[index].Source = "selfhst"
@@ -236,13 +250,13 @@ func (a *app) searchIconProvider(providerID, query string, limit int, contextURL
 			items[index].LicenseURL = "https://github.com/selfhst/icons/blob/main/LICENSE"
 		}
 	case "dashboard":
-		items, err = a.searchDashboardIcons(query, limit)
+		items, err = a.searchDashboardIcons(ctx, query, limit)
 	case "local":
 		items, err = a.searchLocalIcons(query, limit)
 	case "website":
-		items, err = a.searchWebsiteIcons(contextURLs)
+		items, err = a.searchWebsiteIcons(ctx, contextURLs)
 	case "wikimedia":
-		items, err = a.searchWikimediaIcons(query, limit)
+		items, err = a.searchWikimediaIcons(ctx, query, limit)
 	default:
 		return []iconSearchResult{}, "error", "", fmt.Errorf("unsupported icon provider")
 	}
@@ -258,7 +272,7 @@ func (a *app) searchIconProvider(providerID, query string, limit int, contextURL
 	return items, "ready", fmt.Sprintf("Found %d icon(s).", len(items)), nil
 }
 
-func (a *app) searchAllIconifyIcons(query string, limit int) ([]iconSearchResult, error) {
+func (a *app) searchAllIconifyIcons(ctx context.Context, query string, limit int) ([]iconSearchResult, error) {
 	prefixes := iconifyPrefixes()
 	requestLimit := limit
 	if requestLimit < 32 {
@@ -270,7 +284,7 @@ func (a *app) searchAllIconifyIcons(query string, limit int) ([]iconSearchResult
 		requestLimit,
 		url.QueryEscape(strings.Join(prefixes, ",")),
 	)
-	resp, err := a.httpGet(searchURL, 20*time.Second)
+	resp, err := a.httpGet(ctx, searchURL, 20*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +295,7 @@ func (a *app) searchAllIconifyIcons(query string, limit int) ([]iconSearchResult
 	var parsed struct {
 		Icons []string `json:"icons"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&parsed); err != nil {
 		return nil, err
 	}
 	results := []iconSearchResult{}
@@ -323,15 +337,8 @@ func titleFromSlug(value string) string {
 	return strings.Join(words, " ")
 }
 
-func (a *app) getDashboardIconIndex() ([]selfhstIcon, error) {
-	now := time.Now().Unix()
-	a.iconMu.Lock()
-	cache := a.dashIdx
-	a.iconMu.Unlock()
-	if len(cache.Items) > 0 && now-cache.FetchedAt < int64(a.cfg.IconIndexTTL) {
-		return cache.Items, nil
-	}
-	resp, err := a.httpGet(a.cfg.DashboardIndexURL, 20*time.Second)
+func (a *app) loadDashboardIndex(ctx context.Context) ([]selfhstIcon, error) {
+	resp, err := a.httpGet(ctx, a.cfg.DashboardIndexURL, 20*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -359,9 +366,6 @@ func (a *app) getDashboardIconIndex() ([]selfhstIcon, error) {
 			HasWebP:   base == "webp",
 		})
 	}
-	a.iconMu.Lock()
-	a.dashIdx = iconCache{FetchedAt: now, Items: items}
-	a.iconMu.Unlock()
 	return items, nil
 }
 
@@ -409,8 +413,8 @@ func searchIndexedIcons(items []selfhstIcon, query string, limit int, result fun
 	return results
 }
 
-func (a *app) searchDashboardIcons(query string, limit int) ([]iconSearchResult, error) {
-	items, err := a.getDashboardIconIndex()
+func (a *app) searchDashboardIcons(ctx context.Context, query string, limit int) ([]iconSearchResult, error) {
+	items, err := a.dashIdx.get(ctx, a.cfg.IconIndexTTL, a.loadDashboardIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -533,12 +537,12 @@ func normalizeWebsitePageURL(raw, defaultScheme string) string {
 	return parsed.String()
 }
 
-func (a *app) fetchLimited(target, accept string, maxBytes int64, timeout time.Duration) ([]byte, string, int, error) {
+func (a *app) fetchLimited(ctx context.Context, target, accept string, maxBytes int64, timeout time.Duration) ([]byte, string, int, error) {
 	parsed, err := validRemoteURL(target)
 	if err != nil {
 		return nil, "", 0, err
 	}
-	req, err := http.NewRequest(http.MethodGet, parsed.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
 		return nil, "", 0, err
 	}
@@ -572,7 +576,7 @@ func (a *app) fetchLimited(target, accept string, maxBytes int64, timeout time.D
 	return raw, contentType, resp.StatusCode, nil
 }
 
-func (a *app) fetchLimitedWithRetry(target, accept string, maxBytes int64, timeout time.Duration, attempts int) ([]byte, string, int, error) {
+func (a *app) fetchLimitedWithRetry(ctx context.Context, target, accept string, maxBytes int64, timeout time.Duration, attempts int) ([]byte, string, int, error) {
 	var (
 		raw         []byte
 		contentType string
@@ -580,12 +584,16 @@ func (a *app) fetchLimitedWithRetry(target, accept string, maxBytes int64, timeo
 		err         error
 	)
 	for attempt := 0; attempt < attempts; attempt++ {
-		raw, contentType, status, err = a.fetchLimited(target, accept, maxBytes, timeout)
+		raw, contentType, status, err = a.fetchLimited(ctx, target, accept, maxBytes, timeout)
 		if err == nil || (status != http.StatusTooManyRequests && status < http.StatusInternalServerError) {
 			return raw, contentType, status, err
 		}
 		if attempt+1 < attempts {
-			time.Sleep(time.Duration(attempt+1) * 200 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				return nil, "", status, ctx.Err()
+			case <-time.After(time.Duration(attempt+1) * 200 * time.Millisecond):
+			}
 		}
 	}
 	return raw, contentType, status, err
@@ -642,7 +650,7 @@ func discoverFaviconURLs(pageURL string, raw []byte) []string {
 	return result
 }
 
-func (a *app) searchWebsiteIcons(contextURLs []string) ([]iconSearchResult, error) {
+func (a *app) searchWebsiteIcons(ctx context.Context, contextURLs []string) ([]iconSearchResult, error) {
 	results := []iconSearchResult{}
 	seen := map[string]bool{}
 	for _, rawPageURL := range contextURLs {
@@ -653,7 +661,7 @@ func (a *app) searchWebsiteIcons(contextURLs []string) ([]iconSearchResult, erro
 		if err != nil {
 			continue
 		}
-		pageRaw, _, _, fetchErr := a.fetchLimited(pageURL.String(), "text/html,application/xhtml+xml", maxWebsitePageBytes, 6*time.Second)
+		pageRaw, _, _, fetchErr := a.fetchLimited(ctx, pageURL.String(), "text/html,application/xhtml+xml", maxWebsitePageBytes, 6*time.Second)
 		candidates := []string{}
 		if fetchErr == nil {
 			candidates = discoverFaviconURLs(pageURL.String(), pageRaw)
@@ -694,12 +702,12 @@ func wikimediaItemAllowed(info wikimediaImageInfo) bool {
 	return licenseAllowed && attribution == "false" && copyrighted == "false" && restrictions == ""
 }
 
-func (a *app) queryWikimedia(parameters url.Values) ([]wikimediaPage, error) {
+func (a *app) queryWikimedia(ctx context.Context, parameters url.Values) ([]wikimediaPage, error) {
 	parameters.Set("action", "query")
 	parameters.Set("format", "json")
 	parameters.Set("formatversion", "2")
 	target := strings.TrimRight(a.cfg.WikimediaAPIBase, "?") + "?" + parameters.Encode()
-	resp, err := a.httpGet(target, 15*time.Second)
+	resp, err := a.httpGet(ctx, target, 15*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -714,7 +722,7 @@ func (a *app) queryWikimedia(parameters url.Values) ([]wikimediaPage, error) {
 	return parsed.Query.Pages, nil
 }
 
-func (a *app) searchWikimediaIcons(query string, limit int) ([]iconSearchResult, error) {
+func (a *app) searchWikimediaIcons(ctx context.Context, query string, limit int) ([]iconSearchResult, error) {
 	searchLimit := limit * 5
 	if searchLimit < 25 {
 		searchLimit = 25
@@ -731,7 +739,7 @@ func (a *app) searchWikimediaIcons(query string, limit int) ([]iconSearchResult,
 		"iiprop":       {"url|mime|size|extmetadata"},
 		"iiurlwidth":   {"256"},
 	}
-	pages, err := a.queryWikimedia(parameters)
+	pages, err := a.queryWikimedia(ctx, parameters)
 	if err != nil {
 		return nil, err
 	}
@@ -781,17 +789,17 @@ func (a *app) handleImportIcon(w http.ResponseWriter, r *http.Request, payload m
 	)
 	switch provider {
 	case "iconify":
-		imported, status, err = a.fetchIconifyIconData(reference, format, "")
+		imported, status, err = a.fetchIconifyIconData(r.Context(), reference, format, "")
 	case "selfhst":
-		imported, status, err = a.fetchSelfhstIconData(reference, format)
+		imported, status, err = a.fetchSelfhstIconData(r.Context(), reference, format)
 	case "dashboard":
-		imported, status, err = a.fetchDashboardIconData(reference)
+		imported, status, err = a.fetchDashboardIconData(r.Context(), reference)
 	case "local":
 		imported, status, err = a.fetchLocalIconData(reference)
 	case "website":
-		imported, status, err = a.fetchWebsiteIconData(reference)
+		imported, status, err = a.fetchWebsiteIconData(r.Context(), reference)
 	case "wikimedia":
-		imported, status, err = a.fetchWikimediaIconData(reference)
+		imported, status, err = a.fetchWikimediaIconData(r.Context(), reference)
 	}
 	if err != nil {
 		writeJSON(w, status, map[string]any{"message": err.Error()})
@@ -814,15 +822,49 @@ func iconDataPayload(name, reference, filename, contentType string, raw []byte) 
 }
 
 func safeImageContent(raw []byte, contentType, filename string) (string, error) {
+	if len(raw) == 0 || len(raw) > maxImportedIconBytes {
+		return "", fmt.Errorf("image must be nonempty and at most 2 MiB")
+	}
 	extension := strings.ToLower(filepath.Ext(filename))
 	if contentType == "" || contentType == "application/octet-stream" {
 		contentType = strings.ToLower(strings.TrimSpace(strings.SplitN(mime.TypeByExtension(extension), ";", 2)[0]))
 	}
 	if extension == ".svg" || contentType == "image/svg+xml" || bytesLookLikeSVG(raw) {
-		text := strings.ToLower(string(raw))
-		for _, forbidden := range []string{"<script", "<foreignobject", "javascript:", "<!entity", "<!doctype", "onload=", "onerror=", "onclick=", `href="http`, `href='http`} {
-			if strings.Contains(text, forbidden) {
-				return "", fmt.Errorf("unsafe SVG content")
+		if strings.HasPrefix(contentType, "image/") && contentType != "image/svg+xml" {
+			return "", fmt.Errorf("incorrect SVG image type")
+		}
+		decoder := xml.NewDecoder(bytes.NewReader(raw))
+		root, depth := false, 0
+		for {
+			token, err := decoder.Token()
+			if err == io.EOF && root && depth == 0 {
+				break
+			}
+			if err != nil {
+				return "", fmt.Errorf("invalid SVG")
+			}
+			switch t := token.(type) {
+			case xml.Directive:
+				return "", fmt.Errorf("unsupported SVG declaration")
+			case xml.CharData:
+				if depth == 0 && len(bytes.TrimSpace(t)) != 0 {
+					return "", fmt.Errorf("invalid content outside SVG")
+				}
+			case xml.StartElement:
+				name := strings.ToLower(t.Name.Local)
+				if depth == 0 && (root || name != "svg") || name == "script" || name == "foreignobject" {
+					return "", fmt.Errorf("invalid SVG element")
+				}
+				root = true
+				depth++
+				for _, attr := range t.Attr {
+					key, value := strings.ToLower(attr.Name.Local), strings.ToLower(strings.TrimSpace(attr.Value))
+					if strings.HasPrefix(key, "on") || strings.Contains(value, "javascript:") || key == "href" && !strings.HasPrefix(value, "#") {
+						return "", fmt.Errorf("unsafe SVG content")
+					}
+				}
+			case xml.EndElement:
+				depth--
 			}
 		}
 		return "image/svg+xml", nil
@@ -832,10 +874,20 @@ func safeImageContent(raw []byte, contentType, filename string) (string, error) 
 		"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true,
 		"image/x-icon": true, "image/vnd.microsoft.icon": true,
 	}
-	if allowed[contentType] {
-		return contentType, nil
+	if contentType == "image/vnd.microsoft.icon" {
+		contentType = "image/x-icon"
 	}
-	if allowed[detected] {
+	if allowed[detected] && (!strings.HasPrefix(contentType, "image/") || contentType == detected) {
+		switch detected {
+		case "image/png", "image/jpeg", "image/gif":
+			if _, _, err := image.DecodeConfig(bytes.NewReader(raw)); err != nil {
+				return "", fmt.Errorf("invalid image header")
+			}
+		case "image/webp", "image/x-icon":
+			if len(raw) < 22 {
+				return "", fmt.Errorf("incomplete image header")
+			}
+		}
 		return detected, nil
 	}
 	return "", fmt.Errorf("unsupported image type")
@@ -846,8 +898,20 @@ func bytesLookLikeSVG(raw []byte) bool {
 	return strings.HasPrefix(trimmed, "<svg") || (strings.HasPrefix(trimmed, "<?xml") && strings.Contains(trimmed, "<svg"))
 }
 
-func (a *app) fetchDashboardIconData(reference string) (map[string]any, int, error) {
-	items, err := a.getDashboardIconIndex()
+func (a *app) fetchImage(ctx context.Context, target, name, reference, filename string) (map[string]any, error) {
+	raw, contentType, _, err := a.fetchLimited(ctx, target, "image/*", maxImportedIconBytes, 15*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	contentType, err = safeImageContent(raw, contentType, filename)
+	if err != nil {
+		return nil, err
+	}
+	return iconDataPayload(name, reference, filename, contentType, raw), nil
+}
+
+func (a *app) fetchDashboardIconData(ctx context.Context, reference string) (map[string]any, int, error) {
+	items, err := a.dashIdx.get(ctx, a.cfg.IconIndexTTL, a.loadDashboardIndex)
 	if err != nil {
 		return nil, http.StatusBadGateway, err
 	}
@@ -868,15 +932,10 @@ func (a *app) fetchDashboardIconData(reference string) (map[string]any, int, err
 		extension = "webp"
 	}
 	target := fmt.Sprintf("%s/%s/%s.%s", strings.TrimRight(a.cfg.DashboardRawBase, "/"), extension, url.PathEscape(selected.Reference), extension)
-	raw, contentType, _, err := a.fetchLimited(target, "image/*", maxImportedIconBytes, 15*time.Second)
+	payload, err := a.fetchImage(ctx, target, selected.Name, selected.Reference, selected.Reference+"."+extension)
 	if err != nil {
 		return nil, http.StatusBadGateway, err
 	}
-	contentType, err = safeImageContent(raw, contentType, selected.Reference+"."+extension)
-	if err != nil {
-		return nil, http.StatusBadGateway, err
-	}
-	payload := iconDataPayload(selected.Name, selected.Reference, selected.Reference+"."+extension, contentType, raw)
 	payload["license"] = "Apache-2.0"
 	payload["licenseUrl"] = "https://github.com/homarr-labs/dashboard-icons/blob/main/LICENSE"
 	return payload, http.StatusOK, nil
@@ -903,15 +962,17 @@ func (a *app) fetchLocalIconData(reference string) (map[string]any, int, error) 
 	if err != nil {
 		return nil, http.StatusBadRequest, err
 	}
-	raw, err := os.ReadFile(target)
+	file, err := os.Open(target)
 	if os.IsNotExist(err) {
 		return nil, http.StatusNotFound, fmt.Errorf("local icon not found")
 	}
 	if err != nil {
 		return nil, http.StatusInternalServerError, err
 	}
-	if len(raw) > maxImportedIconBytes {
-		return nil, http.StatusBadRequest, fmt.Errorf("local icon is too large")
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, maxImportedIconBytes+1))
+	if err != nil {
+		return nil, http.StatusInternalServerError, err
 	}
 	contentType, err := safeImageContent(raw, "", reference)
 	if err != nil {
@@ -920,34 +981,30 @@ func (a *app) fetchLocalIconData(reference string) (map[string]any, int, error) 
 	return iconDataPayload(titleFromSlug(strings.TrimSuffix(reference, filepath.Ext(reference))), reference, reference, contentType, raw), http.StatusOK, nil
 }
 
-func (a *app) fetchWebsiteIconData(reference string) (map[string]any, int, error) {
+func (a *app) fetchWebsiteIconData(ctx context.Context, reference string) (map[string]any, int, error) {
 	parsed, err := validRemoteURL(reference)
 	if err != nil {
 		return nil, http.StatusBadRequest, err
-	}
-	raw, contentType, _, err := a.fetchLimited(parsed.String(), "image/*", maxImportedIconBytes, 10*time.Second)
-	if err != nil {
-		return nil, http.StatusBadGateway, err
 	}
 	filename := filepath.Base(parsed.Path)
 	if filename == "" || filename == "." || filename == "/" {
 		filename = "website-icon.ico"
 	}
-	contentType, err = safeImageContent(raw, contentType, filename)
+	payload, err := a.fetchImage(ctx, parsed.String(), parsed.Hostname(), parsed.String(), filename)
 	if err != nil {
 		return nil, http.StatusBadGateway, err
 	}
-	return iconDataPayload(parsed.Hostname(), parsed.String(), filename, contentType, raw), http.StatusOK, nil
+	return payload, http.StatusOK, nil
 }
 
-func (a *app) fetchWikimediaIconData(reference string) (map[string]any, int, error) {
+func (a *app) fetchWikimediaIconData(ctx context.Context, reference string) (map[string]any, int, error) {
 	parameters := url.Values{
 		"titles":     {reference},
 		"prop":       {"imageinfo"},
 		"iiprop":     {"url|mime|size|extmetadata"},
 		"iiurlwidth": {"256"},
 	}
-	pages, err := a.queryWikimedia(parameters)
+	pages, err := a.queryWikimedia(ctx, parameters)
 	if err != nil {
 		return nil, http.StatusBadGateway, err
 	}
@@ -956,13 +1013,13 @@ func (a *app) fetchWikimediaIconData(reference string) (map[string]any, int, err
 	}
 	page := pages[0]
 	info := page.ImageInfo[0]
-	raw, contentType, _, originalErr := a.fetchLimitedWithRetry(info.URL, "image/svg+xml", maxImportedIconBytes, 15*time.Second, 2)
+	raw, contentType, _, originalErr := a.fetchLimitedWithRetry(ctx, info.URL, "image/svg+xml", maxImportedIconBytes, 15*time.Second, 2)
 	filename := "wikimedia-" + fmt.Sprintf("%d", page.PageID) + ".svg"
 	if originalErr == nil {
 		contentType, originalErr = safeImageContent(raw, contentType, filename)
 	}
 	if originalErr != nil {
-		raw, contentType, _, err = a.fetchLimitedWithRetry(info.ThumbURL, "image/png", maxImportedIconBytes, 15*time.Second, 3)
+		raw, contentType, _, err = a.fetchLimitedWithRetry(ctx, info.ThumbURL, "image/png", maxImportedIconBytes, 15*time.Second, 3)
 		if err != nil {
 			return nil, http.StatusBadGateway, fmt.Errorf("Wikimedia SVG unavailable (%v) and thumbnail unavailable: %w", originalErr, err)
 		}

@@ -2,18 +2,19 @@
 set -euo pipefail
 
 BASE_URL="http://127.0.0.1:8788"
-USERNAME="smokeadmin"
-PASSWORD="smoketest123"
+USERNAME=""
+PASSWORD=""
+BOOTSTRAP_LOCAL=0
 
 usage() {
   cat <<USAGE
-Usage: $0 [--base-url URL] [--username USER] [--password PASS]
+Usage: $0 [--base-url URL] [--username USER --password PASS [--bootstrap-local]]
 
 Performs a basic smoke test:
 - /health
 - /
 - /edit
-- login
+- optional login (first account creation only with --bootstrap-local on an isolated loopback server)
 - auth status
 - /api/config
 USAGE
@@ -24,12 +25,17 @@ while [[ $# -gt 0 ]]; do
     --base-url) BASE_URL="${2:-}"; shift 2 ;;
     --username) USERNAME="${2:-}"; shift 2 ;;
     --password) PASSWORD="${2:-}"; shift 2 ;;
+    --bootstrap-local) BOOTSTRAP_LOCAL=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; usage >&2; exit 1 ;;
   esac
 done
 
 BASE_URL="${BASE_URL%/}"
+if ((BOOTSTRAP_LOCAL)) && [[ ! "$BASE_URL" =~ ^http://127\.0\.0\.1:[0-9]+$ || -z "$USERNAME" || -z "$PASSWORD" ]]; then
+  echo "Local bootstrap requires an isolated loopback endpoint and explicit credentials." >&2
+  exit 1
+fi
 COOKIE_JAR="$(mktemp)"
 LOGIN_BODY="$(mktemp)"
 BOOTSTRAP_BODY="$(mktemp)"
@@ -59,14 +65,7 @@ json_has_field() {
     jq -e --arg field "$field" 'has($field)' >/dev/null <<<"$payload"
     return
   fi
-  PAYLOAD="$payload" FIELD="$field" python3 - <<'PY'
-import json
-import os
-import sys
-
-payload = json.loads(os.environ.get("PAYLOAD", "{}"))
-sys.exit(0 if os.environ.get("FIELD", "") in payload else 1)
-PY
+  python3 -c 'import json,sys; sys.exit(0 if sys.argv[1] in json.load(sys.stdin) else 1)' "$field" <<<"$payload"
 }
 
 wait_for_health() {
@@ -93,6 +92,15 @@ curl -fsS "$BASE_URL/" >/dev/null
 echo "[3/6] Admin page"
 curl -fsS "$BASE_URL/edit" >/dev/null
 
+if [[ -z "$USERNAME" && -z "$PASSWORD" ]]; then
+  echo "[4/6] Read-only check (login skipped)"
+  echo "[5/6] Auth status"
+  json_has_field "$(curl -fsS "$BASE_URL/api/auth/status")" authenticated
+  echo "[6/6] Config read"
+  json_has_field "$(curl -fsS "$BASE_URL/api/config")" config
+  echo "Smoke test passed."
+  exit 0
+fi
 echo "[4/6] Login"
 AUTH_PAYLOAD="$(
   if command -v jq >/dev/null 2>&1; then
@@ -116,7 +124,7 @@ PY
 LOGIN_HTTP="$(curl -sS -o "$LOGIN_BODY" -w '%{http_code}' -c "$COOKIE_JAR" -H 'Content-Type: application/json' -d "$AUTH_PAYLOAD" "$BASE_URL/api/login")"
 LOGIN_JSON="$(cat "$LOGIN_BODY")"
 
-if [[ "$LOGIN_HTTP" == "409" ]] && json_field_is_true "$LOGIN_JSON" "setupRequired"; then
+if ((BOOTSTRAP_LOCAL)) && [[ "$LOGIN_HTTP" == "409" ]] && json_field_is_true "$LOGIN_JSON" "setupRequired"; then
   echo "[4/6] First-time setup required -> creating initial admin account"
   BOOTSTRAP_HTTP="$(curl -sS -o "$BOOTSTRAP_BODY" -w '%{http_code}' -c "$COOKIE_JAR" -H 'Content-Type: application/json' -d "$AUTH_PAYLOAD" "$BASE_URL/api/auth/bootstrap")"
   if [[ "$BOOTSTRAP_HTTP" != "200" ]]; then

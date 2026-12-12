@@ -1,7 +1,7 @@
 package main
 
 import (
-	"encoding/base64"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,8 +13,8 @@ import (
 	"time"
 )
 
-func (a *app) httpGet(target string, timeout time.Duration) (*http.Response, error) {
-	req, err := http.NewRequest(http.MethodGet, target, nil)
+func (a *app) httpGet(ctx context.Context, target string, timeout time.Duration) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -30,15 +30,42 @@ func normalizeBoolFlag(v any) bool {
 	return truthyFlagValues[s]
 }
 
-func (a *app) getSelfhstIconIndex() ([]selfhstIcon, error) {
-	now := time.Now().Unix()
-	a.iconMu.Lock()
-	cache := a.iconIdx
-	a.iconMu.Unlock()
-	if len(cache.Items) > 0 && now-cache.FetchedAt < int64(a.cfg.IconIndexTTL) {
-		return cache.Items, nil
+// Only one request per source populates a cold index. Waiters can leave
+// independently, and take over if the first request was cancelled.
+func (cache *iconCache) get(ctx context.Context, ttl int, load func(context.Context) ([]selfhstIcon, error)) ([]selfhstIcon, error) {
+	for {
+		cache.mu.Lock()
+		if time.Now().Before(cache.expires) {
+			items := cache.items
+			cache.mu.Unlock()
+			return items, nil
+		}
+		if ready := cache.ready; ready != nil {
+			cache.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-ready:
+				continue
+			}
+		}
+		cache.ready = make(chan struct{})
+		cache.mu.Unlock()
+		items, err := load(ctx)
+		cache.mu.Lock()
+		if err == nil {
+			cache.items = items
+			cache.expires = time.Now().Add(time.Duration(ttl) * time.Second)
+		}
+		close(cache.ready)
+		cache.ready = nil
+		cache.mu.Unlock()
+		return items, err
 	}
-	resp, err := a.httpGet(a.cfg.SelfhstIndexURL, 20*time.Second)
+}
+
+func (a *app) loadSelfhstIndex(ctx context.Context) ([]selfhstIcon, error) {
+	resp, err := a.httpGet(ctx, a.cfg.SelfhstIndexURL, 20*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -47,7 +74,7 @@ func (a *app) getSelfhstIconIndex() ([]selfhstIcon, error) {
 		return nil, fmt.Errorf("icon index source error (%d)", resp.StatusCode)
 	}
 	var rows []map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&rows); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&rows); err != nil {
 		return nil, err
 	}
 	items := make([]selfhstIcon, 0, len(rows))
@@ -72,14 +99,11 @@ func (a *app) getSelfhstIconIndex() ([]selfhstIcon, error) {
 			HasDark:   normalizeBoolFlag(row["Dark"]),
 		})
 	}
-	a.iconMu.Lock()
-	a.iconIdx = iconCache{FetchedAt: now, Items: items}
-	a.iconMu.Unlock()
 	return items, nil
 }
 
-func (a *app) searchSelfhstIcons(query string, limit int) ([]iconSearchResult, error) {
-	items, err := a.getSelfhstIconIndex()
+func (a *app) searchSelfhstIcons(ctx context.Context, query string, limit int) ([]iconSearchResult, error) {
+	items, err := a.iconIdx.get(ctx, a.cfg.IconIndexTTL, a.loadSelfhstIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -168,8 +192,8 @@ func (a *app) searchSelfhstIcons(query string, limit int) ([]iconSearchResult, e
 	return results, nil
 }
 
-func (a *app) fetchSelfhstIconData(reference, preferFormat string) (map[string]any, int, error) {
-	items, err := a.getSelfhstIconIndex()
+func (a *app) fetchSelfhstIconData(ctx context.Context, reference, preferFormat string) (map[string]any, int, error) {
+	items, err := a.iconIdx.get(ctx, a.cfg.IconIndexTTL, a.loadSelfhstIndex)
 	if err != nil {
 		return nil, http.StatusBadGateway, fmt.Errorf("failed to import icon: %v", err)
 	}
@@ -205,48 +229,14 @@ func (a *app) fetchSelfhstIconData(reference, preferFormat string) (map[string]a
 	var lastErr error
 	for _, ext := range formats {
 		target := fmt.Sprintf("%s/%s/%s.%s", strings.TrimRight(a.cfg.SelfhstRawBase, "/"), ext, url.PathEscape(item.Reference), ext)
-		resp, err := a.httpGet(target, 20*time.Second)
+		payload, err := a.fetchImage(ctx, target, item.Name, item.Reference, item.Reference+"."+ext)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		raw, readErr := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if readErr != nil {
-			lastErr = readErr
-			continue
-		}
-		if resp.StatusCode == http.StatusNotFound {
-			lastErr = fmt.Errorf("404")
-			continue
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, http.StatusBadGateway, fmt.Errorf("Icon source error (%d).", resp.StatusCode)
-		}
-		if len(raw) == 0 {
-			continue
-		}
-		contentType := strings.ToLower(strings.TrimSpace(strings.SplitN(resp.Header.Get("Content-Type"), ";", 2)[0]))
-		if contentType == "" {
-			if ext == "svg" {
-				contentType = "image/svg+xml"
-			} else {
-				contentType = "image/png"
-			}
-		}
-		return map[string]any{
-			"name":        item.Name,
-			"reference":   item.Reference,
-			"icon":        fmt.Sprintf("%s.%s", item.Reference, ext),
-			"iconData":    "data:" + contentType + ";base64," + base64.StdEncoding.EncodeToString(raw),
-			"format":      ext,
-			"contentType": contentType,
-		}, http.StatusOK, nil
+		return payload, http.StatusOK, nil
 	}
-	if lastErr != nil {
-		return nil, http.StatusBadGateway, fmt.Errorf("Failed to import icon: %v", lastErr)
-	}
-	return nil, http.StatusBadGateway, fmt.Errorf("Failed to import icon: unknown error")
+	return nil, http.StatusBadGateway, lastErr
 }
 
 func normalizeIconifyName(iconName, sourceHint string) (value, prefix, name string, sourceID string, err error) {
@@ -281,7 +271,7 @@ func normalizeIconifyName(iconName, sourceHint string) (value, prefix, name stri
 	return
 }
 
-func (a *app) fetchIconifyIconData(iconName, preferFormat, sourceHint string) (map[string]any, int, error) {
+func (a *app) fetchIconifyIconData(ctx context.Context, iconName, preferFormat, sourceHint string) (map[string]any, int, error) {
 	value, prefix, name, sourceID, err := normalizeIconifyName(iconName, sourceHint)
 	if err != nil {
 		return nil, http.StatusBadRequest, err
@@ -294,57 +284,16 @@ func (a *app) fetchIconifyIconData(iconName, preferFormat, sourceHint string) (m
 	if fmtWanted == "png" {
 		formats = append(formats, "svg")
 	}
-	var lastStatus int
 	var lastErr error
 	for _, ext := range formats {
 		target := fmt.Sprintf("%s/%s/%s.%s", strings.TrimRight(a.cfg.IconifyAPIBase, "/"), url.PathEscape(prefix), url.PathEscape(name), ext)
-		resp, err := a.httpGet(target, 20*time.Second)
+		payload, err := a.fetchImage(ctx, target, titleFromSlug(name), value, name+"."+ext)
 		if err != nil {
 			lastErr = err
-			lastStatus = http.StatusBadGateway
 			continue
 		}
-		raw, readErr := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if readErr != nil {
-			lastErr = readErr
-			lastStatus = http.StatusBadGateway
-			continue
-		}
-		if resp.StatusCode == http.StatusNotFound && ext == "png" {
-			lastErr = fmt.Errorf("404")
-			lastStatus = http.StatusBadGateway
-			continue
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, http.StatusBadGateway, fmt.Errorf("Icon source error (%d).", resp.StatusCode)
-		}
-		if len(raw) == 0 {
-			lastErr = fmt.Errorf("empty icon data")
-			lastStatus = http.StatusBadGateway
-			continue
-		}
-		contentType := strings.ToLower(strings.TrimSpace(strings.SplitN(resp.Header.Get("Content-Type"), ";", 2)[0]))
-		if contentType == "" {
-			if ext == "svg" {
-				contentType = "image/svg+xml"
-			} else {
-				contentType = "image/png"
-			}
-		}
-		label := strings.Title(strings.ReplaceAll(name, "-", " "))
-		return map[string]any{
-			"name":        label,
-			"reference":   value,
-			"source":      sourceID,
-			"icon":        fmt.Sprintf("%s.%s", name, ext),
-			"iconData":    "data:" + contentType + ";base64," + base64.StdEncoding.EncodeToString(raw),
-			"format":      ext,
-			"contentType": contentType,
-		}, http.StatusOK, nil
+		payload["source"] = sourceID
+		return payload, http.StatusOK, nil
 	}
-	if lastErr != nil {
-		return nil, lastStatus, fmt.Errorf("Failed to import icon: %v", lastErr)
-	}
-	return nil, http.StatusBadGateway, fmt.Errorf("Failed to import icon.")
+	return nil, http.StatusBadGateway, lastErr
 }

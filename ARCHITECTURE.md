@@ -24,8 +24,8 @@ Persistent data: /var/lib/kiss-startpage
 The Svelte client owns presentation, edit interactions, and compatibility normalization. The Go service owns trust boundaries: authentication, filesystem writes, external HTTP requests, validation, and provider allowlists.
 
 There is one owner for each cross-cutting concern: `theme.js` owns theme data
-and CSS variables, `startpage-common.js` owns dashboard compatibility and the
-small API client, and `icon_sources.go` owns the provider catalogue. Keep
+and CSS variables, `config.js` owns dashboard compatibility, `api.js` handles
+HTTP, and `icon_sources.go` owns the provider catalogue. Keep
 components focused on rendering and user interaction; do not duplicate these
 registries or defaults in components.
 
@@ -39,13 +39,14 @@ wiring, shared notifications, and document title/theme application.
   the root's dashboard list and use the same save callback as the editor.
 - `StartpageView.svelte` owns search/filtering and launcher rendering. It stays
   mounted across edit-mode switches so a search survives returning to the page;
-  the root requests focus only after the initial non-edit load.
+  the root requests focus on initial load and browser navigation back to the launcher.
 - `DashboardEditor.svelte` owns group/button CRUD, action/button dialog context,
-  and reorder mutations. It stays mounted, but mounts the editable controls only
+  and reorder mutations. `editor.js` loads the editor, Sortable and editor CSS
+  on first entry. The editor stays mounted, but mounts the editable controls only
   for an authenticated edit session. Its account slot preserves overlay order;
   account/session state still belongs to the root and existing account form.
-- `TabSettings.svelte` owns tab-title/link-setting drafts. Entry, explicit tab
-  selection, and a current save acknowledgement synchronize those drafts;
+- `TabSettings.svelte` owns tab-title/link-setting drafts. Entry and explicit tab
+  selection synchronize those drafts;
   unrelated reactive updates do not reset input in progress. The editor retains
   the last suggested/submitted preset name across remounts, while an unsubmitted
   preset-name input stays local to `ThemeEditor.svelte`.
@@ -53,9 +54,10 @@ wiring, shared notifications, and document title/theme application.
   `config.theme` directly through the shared change callback; there is no separate
   theme snapshot/store. `theme.js` remains the sole owner of defaults, built-in
   presets, normalization rules, swatch contrast, and CSS variables.
-- `lib/config-saves.js` owns revision tracking, the 500 ms debounce, one retry
-  after 300 ms, and serialized writes. Snapshots always read root data. Only the
-  current revision's server response replaces it; failed revisions remain pending.
+- `lib/config-saves.js` owns revision tracking, the 500 ms debounce, one transient
+  retry after 300 ms, and serialized writes. Snapshots read root data once per
+  save. Acknowledgements advance the revision without replacing live input;
+  failed revisions remain pending.
   Exiting edit mode or logging out must successfully flush those writes first.
 - `lib/sortable.js` provides Svelte actions that create/update/destroy Sortable
   instances. They report drops; the toolbar/editor owns the data mutation.
@@ -71,7 +73,13 @@ presets, desktop/mobile ordering, session UI, and failed-save recovery.
 
 ## Configuration
 
-The public startpage reads `GET /api/config`. Editor writes require an authenticated session. The server writes JSON atomically so a failed write cannot leave a partial config file.
+`GET /api/config` returns `{config, revision}`. An authenticated editor sends
+the same envelope to `POST /api/config` with its edited configuration and the
+last acknowledged revision. The server compares SHA-256 revisions and writes
+JSON atomically under one lock. A retry of the current content succeeds.
+Missing revisions return 428, conflicting edits 409, invalid structure 400,
+requests over 10 MiB 413, and an unreadable saved dashboard 503 (also on
+`/health`). Older open editor clients must reload before saving.
 
 The frontend must show an explicit retry state when the API cannot be reached. `startpage-default-config.json` seeds a new server-side data directory; it is not a runtime fallback for an existing dashboard.
 

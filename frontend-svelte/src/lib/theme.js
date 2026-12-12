@@ -40,7 +40,7 @@ export const BUILT_IN_THEME_PRESETS = [
     id: 'builtin-paper-ink', name: 'Paper & Ink',
     theme: {
       backgroundColor: '#f8fafc', groupBackgroundColor: '#e2e8f0', textColor: '#0f172a',
-      buttonTextColor: '#ffffff', tabColor: '#cbd5e1', activeTabColor: '#0f172a',
+      buttonTextColor: '#ffffff', tabColor: '#cbd5e1', tabHoverColor: '#b5c5d9', activeTabColor: '#0f172a',
       tabTextColor: '#0f172a', activeTabTextColor: '#f8fafc', buttonColorMode: 'solid-all',
       buttonCycleHueStep: 15, buttonCycleSaturation: 70, buttonCycleLightness: 74, buttonSolidColor: '#0f172a'
     }
@@ -126,7 +126,13 @@ export function nextThemePresetName(presets) {
   return `Custom theme ${Date.now()}`;
 }
 
-export function clampInteger(value, min, max, fallback) {
+export const BUTTON_SLIDERS = [
+  { key: 'buttonCycleHueStep', id: 'theme-hue-step', label: 'Hue step', min: 1, max: 180, unit: '°' },
+  { key: 'buttonCycleSaturation', id: 'theme-saturation', label: 'Saturation', min: 0, max: 100, unit: '%' },
+  { key: 'buttonCycleLightness', id: 'theme-lightness', label: 'Lightness', min: 0, max: 100, unit: '%' }
+];
+
+function clampInteger(value, min, max, fallback) {
   const number = Number(value);
   return Number.isFinite(number) ? Math.min(max, Math.max(min, Math.round(number))) : fallback;
 }
@@ -145,9 +151,7 @@ export function normalizeTheme(theme = {}) {
     groupBorderColor: normalizeHexColor(theme.groupBorderColor) || THEME_DEFAULTS.groupBorderColor,
     buttonColorMode: ['cycle-custom', 'solid-all', 'solid-per-group'].includes(theme.buttonColorMode)
       ? theme.buttonColorMode : THEME_DEFAULTS.buttonColorMode,
-    buttonCycleHueStep: clampInteger(theme.buttonCycleHueStep, 1, 180, THEME_DEFAULTS.buttonCycleHueStep),
-    buttonCycleSaturation: clampInteger(theme.buttonCycleSaturation, 0, 100, THEME_DEFAULTS.buttonCycleSaturation),
-    buttonCycleLightness: clampInteger(theme.buttonCycleLightness, 0, 100, THEME_DEFAULTS.buttonCycleLightness),
+    ...Object.fromEntries(BUTTON_SLIDERS.map(({ key, min, max }) => [key, clampInteger(theme[key], min, max, THEME_DEFAULTS[key])])),
     buttonSolidColor: normalizeHexColor(theme.buttonSolidColor) || THEME_DEFAULTS.buttonSolidColor
   };
 }
@@ -180,7 +184,8 @@ export function applyThemeCssVars(theme, documentObject = globalThis.document) {
     '--startpage-tab-bg': t.tabColor,
     '--startpage-tab-hover-bg': t.tabHoverColor,
     '--startpage-tab-text': t.tabTextColor,
-    '--startpage-tab-hover-text': t.tabTextColor,
+    '--startpage-tab-hover-text': isDarkColor(t.tabHoverColor) === isDarkColor(t.tabTextColor)
+      ? highContrastColor(t.tabHoverColor) : t.tabTextColor,
     '--startpage-tab-active-bg': t.activeTabColor,
     '--startpage-tab-active-text': t.activeTabTextColor,
     '--startpage-nav-tab-bg': navBackground,
@@ -245,10 +250,10 @@ export function deriveEditModeColors(theme) {
     '--admin-button-primary-hover-bg': primaryHover,
     '--admin-button-primary-text': t.activeTabTextColor,
     '--admin-button-danger-bg': '#dc2626',
-    '--admin-button-danger-hover-bg': '#e14343',
+    '--admin-button-danger-hover-bg': '#b91c1c',
     '--admin-button-danger-text': '#ffffff',
     '--admin-button-warning-bg': '#d97706',
-    '--admin-button-warning-text': '#ffffff',
+    '--admin-button-warning-text': '#0f172a',
     '--admin-entry-add-accent': surfaceText,
     '--admin-entry-add-accent-soft': rgba(surfaceText, 0.78),
     '--admin-entry-add-accent-hover-bg': rgba(surfaceText, 0.1),
@@ -308,4 +313,23 @@ function shade(hex, percent) {
     g: Math.max(0, Math.min(255, color.g + shift)),
     b: Math.max(0, Math.min(255, color.b + shift))
   });
+}
+
+function createCycleButtonColor(index, hueStep, saturation, lightness) {
+  const hue = (Math.round(index) * hueStep) % 360;
+  const hoverLightness = lightness > 52 ? Math.max(40, lightness - 11) : Math.min(82, lightness + 9);
+  return {
+    base: `hsl(${hue}, ${saturation}%, ${lightness}%)`,
+    hover: `hsl(${hue}, ${saturation}%, ${hoverLightness}%)`
+  };
+}
+
+export function getButtonColorPair(theme, group, index) {
+  if (theme.buttonColorMode === 'cycle-custom') {
+    return createCycleButtonColor(index, theme.buttonCycleHueStep, theme.buttonCycleSaturation, theme.buttonCycleLightness);
+  }
+  const override = theme.buttonColorMode === 'solid-per-group' && normalizeHexColor(group?.buttonSolidColor);
+  const base = override || theme.buttonSolidColor;
+  const hover = isDarkColor(base) ? blend(base, '#ffffff', 0.14) : blend(base, '#000000', 0.12);
+  return { base, hover };
 }

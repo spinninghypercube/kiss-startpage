@@ -24,7 +24,7 @@ jobs:
         shell: pwsh
         run: |
           $mainGo = Get-Content -Path backend-go/main.go -Raw
-          if ($mainGo -match 'appVersion\s*=\s*"([^"]+)"') {
+          if ($mainGo -match 'appVersion\s*=\s*"(\d+\.\d+\.\d+)"') {
             "app_version=$($Matches[1])" >> $env:GITHUB_OUTPUT
           } else {
             throw "Failed to find appVersion in backend-go/main.go"
@@ -36,31 +36,38 @@ jobs:
           Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
           Install-Module -Name ps2exe -Scope CurrentUser -Force
 
+      - name: Select and verify installer source
+        shell: pwsh
+        run: |
+          $expected = "v${{ steps.version.outputs.app_version }}"
+          $branch = 'main'
+          $filename = 'kiss-startpage-bootstrap.exe'
+          $script = Get-Content ops/bootstrap-windows.ps1 -Raw
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            if ($env:GITHUB_REF_NAME -cne $expected) { throw "Tag does not match $expected" }
+            $branch = $expected
+            $filename = "kiss-startpage-bootstrap-$expected.exe"
+            $script = $script.Replace('[string]$Branch = "main"', ('[string]$Branch = "' + $branch + '"'))
+          }
+          $ast = [scriptblock]::Create($script).Ast
+          $param = $ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'Branch' }
+          if ($param.DefaultValue.Value -cne $branch) { throw 'Incorrect default source' }
+          Set-Content -Path installer.ps1 -Value $script -Encoding utf8BOM
+          "INSTALLER_FILE=$filename" >> $env:GITHUB_ENV
+          "INSTALLER_SOURCE=$branch" >> $env:GITHUB_ENV
+
       - name: Build EXE
         shell: pwsh
         run: |
           New-Item -Path dist -ItemType Directory -Force | Out-Null
           Import-Module ps2exe
-          $ver = '${{ steps.version.outputs.app_version }}'
-          $versionedExe = "dist/kiss-startpage-bootstrap-v$ver.exe"
           Invoke-ps2exe `
-            -inputFile ops/bootstrap-windows.ps1 `
-            -outputFile $versionedExe `
+            -inputFile installer.ps1 `
+            -outputFile "dist/$env:INSTALLER_FILE" `
             -x64 `
             -requireAdmin `
-            -title "KISS Startpage Installer v$ver" `
-            -description "One-shot Windows installer for KISS Startpage v$ver"
-          Copy-Item -Path $versionedExe -Destination dist/kiss-startpage-bootstrap.exe -Force
-
-      - name: Validate version tag
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: pwsh
-        run: |
-          $expected = "v${{ steps.version.outputs.app_version }}"
-          $actual = "${{ github.ref_name }}"
-          if ($actual -ne $expected) {
-            throw "Tag $actual does not match application version $expected"
-          }
+            -title "KISS Startpage Installer ($env:INSTALLER_SOURCE)" `
+            -description "One-shot Windows installer for KISS Startpage ($env:INSTALLER_SOURCE)"
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v7
@@ -69,7 +76,7 @@ jobs:
           path: dist/*.exe
 
       - name: Publish Rolling EXE Release
-        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: windows-installer-latest

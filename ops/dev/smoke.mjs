@@ -21,9 +21,9 @@ try {
   assert.equal(status.username, 'dev');
   const original = await page.evaluate(async () => (await fetch('/api/config')).json());
   // Native authenticated no-op save verifies actual GUI write authorization.
-  const save = await page.evaluate(async (config) => (await fetch('/api/config', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ config })
-  })).status, original.config);
+  const save = await page.evaluate(async (snapshot) => (await fetch('/api/config', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(snapshot)
+  })).status, original);
   assert.equal(save, 200);
   for (const origin of ['', 'https://foreign.3ld.nl', 'http://dev-kiss.3ld.nl']) {
     const response = await context.request.post(base + '/api/config', {
@@ -39,9 +39,13 @@ try {
     assert.equal(direct.headers()['set-cookie'], undefined);
     if (path === '/api/auth/status') assert.equal((await direct.json()).authenticated, false);
     const plain = await context.request.get('http://dev-kiss.3ld.nl' + path, { maxRedirects: 0 });
-    assert.equal(plain.status(), 200);
     assert.equal(plain.headers()['set-cookie'], undefined);
-    if (path === '/api/auth/status') assert.equal((await plain.json()).authenticated, false);
+    if (plain.status() === 301 || plain.status() === 308) {
+      assert.equal(plain.headers().location, base + path);
+    } else {
+      assert.equal(plain.status(), 200);
+      if (path === '/api/auth/status') assert.equal((await plain.json()).authenticated, false);
+    }
   }
   console.log('KISS HTTPS browser: native dev session, Secure cookie, no-op GUI save, foreign/missing-Origin 403, unauthenticated mutation 401, direct peer spoof and HTTP denied.');
   // Serve a local test document at the exact parent origin; the iframe itself

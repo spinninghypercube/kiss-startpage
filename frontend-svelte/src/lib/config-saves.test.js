@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createConfigSaves } from './config-saves.js';
-import { StartpageCommon } from './startpage-common.js';
+import { normalizeConfig } from './config.js';
+import { api } from './api.js';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -8,11 +9,12 @@ afterEach(() => {
 });
 
 function setup() {
-  let config = StartpageCommon.normalizeConfig({ title: 'First', dashboards: [{ id: 'home', groups: [] }] });
+  let config = normalizeConfig({ title: 'First', dashboards: [{ id: 'home', groups: [] }] });
   const onSaved = vi.fn((saved) => { config = saved; });
   const onError = vi.fn();
-  const save = vi.spyOn(StartpageCommon, 'saveConfig').mockImplementation(async (snapshot) => snapshot);
+  const save = vi.spyOn(api, 'saveConfig').mockImplementation(async (snapshot) => snapshot);
   const saves = createConfigSaves({ getConfig: () => config, onSaved, onError });
+  saves.reset('initial');
   return {
     saves, save, onSaved, onError,
     edit(title) { config = { ...config, title }; saves.changed(); },
@@ -24,7 +26,7 @@ describe('configuration save lifecycle', () => {
   it('serializes concurrent flushes and ignores stale acknowledgements', async () => {
     const { saves, save, edit, config, onSaved } = setup();
     let acknowledge;
-    save.mockImplementationOnce((snapshot) => new Promise((resolve) => { acknowledge = () => resolve(snapshot); }));
+    save.mockImplementationOnce((snapshot) => new Promise((resolve) => { acknowledge = () => resolve({ ...snapshot, revision: 'new' }); }));
     edit('Older');
     const first = saves.flush();
     edit('Newest');
@@ -33,7 +35,7 @@ describe('configuration save lifecycle', () => {
     acknowledge();
     await Promise.all([first, second]);
     expect(save).toHaveBeenCalledTimes(2);
-    expect(save.mock.calls.map(([snapshot]) => snapshot.title)).toEqual(['Older', 'Newest']);
+    expect(save.mock.calls.map(([snapshot]) => [snapshot.config.title, snapshot.revision])).toEqual([['Older', 'initial'], ['Newest', 'new']]);
     expect(onSaved).toHaveBeenCalledTimes(1);
     expect(config().title).toBe('Newest');
   });
@@ -47,7 +49,7 @@ describe('configuration save lifecycle', () => {
     edit('Later edit');
     await vi.advanceTimersByTimeAsync(300);
     await pending;
-    expect(save.mock.calls.map(([snapshot]) => snapshot.title)).toEqual(['Retry snapshot', 'Retry snapshot', 'Later edit']);
+    expect(save.mock.calls.map(([snapshot]) => snapshot.config.title)).toEqual(['Retry snapshot', 'Retry snapshot', 'Later edit']);
     expect(config().title).toBe('Later edit');
   });
 
@@ -80,7 +82,7 @@ describe('configuration save lifecycle', () => {
     await saves.flush();
     await vi.advanceTimersByTimeAsync(1000);
     expect(save).toHaveBeenCalledTimes(1);
-    expect(save).toHaveBeenCalledWith(expect.objectContaining({ title: 'Latest' }));
+    expect(save.mock.calls[0][0].config.title).toBe('Latest');
   });
 
   it('reports debounced failures without discarding edits', async () => {

@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { StartpageCommon, decorateGroups } from './startpage-common.js';
+import { normalizeConfig } from './config.js';
+import { api } from './api.js';
+import { decorateGroups, resolveLink } from './startpage-common.js';
 import { applyBrowserThemeColor, contrastBorder, deriveEditModeColors, nextThemePresetName } from './theme.js';
 
 afterEach(() => {
@@ -8,13 +10,23 @@ afterEach(() => {
 });
 
 describe('normalizeConfig', () => {
+  it('migrates only absent presets and creates stable identifiers', () => {
+    const source = { dashboards: [{ groups: [], themePresets: [{ name: 'Legacy', theme: {} }] }] };
+    const config = normalizeConfig(source);
+    expect(config.themePresets[0].name).toBe('Legacy');
+    expect(normalizeConfig(source)).toEqual(config);
+    expect(normalizeConfig({ ...config, themePresets: [] }).themePresets).toEqual([]);
+    expect(() => normalizeConfig(null)).toThrow();
+    expect(() => normalizeConfig({ dashboards: [{}] })).toThrow();
+  });
+
   it('preserves complete global and saved theme colors', () => {
     const theme = {
       backgroundColor: '#050709',
       tabHoverColor: '#1b2329',
       groupBorderColor: '#293138'
     };
-    const normalized = StartpageCommon.normalizeConfig({
+    const normalized = normalizeConfig({
       title: 'Theme fixture',
       theme,
       themePresets: [{ id: 'theme-brand', name: 'Brand', theme }],
@@ -36,7 +48,7 @@ describe('normalizeConfig', () => {
       }))
     }));
 
-    const normalized = StartpageCommon.normalizeConfig({
+    const normalized = normalizeConfig({
       title: 'Reliability fixture',
       dashboards: [{ id: 'homelab', label: 'Homelab', groups }]
     });
@@ -51,6 +63,18 @@ describe('normalizeConfig', () => {
     const buttonIDs = normalizedGroups.flatMap((group) => group.entries.map((entry) => entry.id));
     expect(new Set(buttonIDs).size).toBe(buttonIDs.length);
   });
+});
+
+it('distinguishes a host and port from explicit schemes and relative paths', () => {
+  expect(resolveLink('example.org:8443/path')).toBe('https://example.org:8443/path');
+  expect(resolveLink('localhost:3000')).toBe('https://localhost:3000');
+  expect(resolveLink('nas.local:8080', 'internal')).toBe('http://nas.local:8080');
+  expect(resolveLink('nas', 'internal')).toBe('http://nas');
+  expect(resolveLink('example.com:99999')).toBe('');
+  expect(resolveLink('192.168.10.45:8080', 'internal')).toBe('http://192.168.10.45:8080');
+  for (const link of ['../test', '/folder', '#section', 'tel:1234', 'mailto:test@example.org', 'https://nas:8080']) {
+    expect(resolveLink(link, 'internal')).toBe(link);
+  }
 });
 
 describe('applyBrowserThemeColor', () => {
@@ -99,6 +123,7 @@ describe('getConfig', () => {
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            revision: 'loaded',
             config: {
               title: 'Recovered',
               dashboards: [{ id: 'home', label: 'Home', groups: [] }]
@@ -108,11 +133,11 @@ describe('getConfig', () => {
         )
       );
 
-    const resultPromise = StartpageCommon.getConfig();
+    const resultPromise = api.getConfig();
     await vi.advanceTimersByTimeAsync(300);
     const result = await resultPromise;
 
-    expect(result.title).toBe('Recovered');
+    expect(result.config.title).toBe('Recovered');
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls.every(([path]) => path === '/api/config')).toBe(true);
   });
@@ -123,7 +148,7 @@ describe('getConfig', () => {
       .spyOn(globalThis, 'fetch')
       .mockImplementation(async () => new Response('unavailable', { status: 503 }));
 
-    const resultPromise = StartpageCommon.getConfig();
+    const resultPromise = api.getConfig();
     const capturedError = resultPromise.catch((error) => error);
     await vi.advanceTimersByTimeAsync(300);
     expect((await capturedError).message).toContain('unavailable');

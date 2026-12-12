@@ -12,6 +12,16 @@ Your homelab start page, built in the browser.
 - One-click EXE installer on Windows
 - Mobile friendly
 
+Type to filter the current tab, or choose **Search all tabs**. Press Enter to
+open a single matching link. In Edit, use Alt+Left/Right on a tab, Alt+Up/Down
+on a group handle or button, and Alt+Shift+Up/Down to move a button between
+groups. Escape closes the top dialog. The theme applies to all tabs.
+
+The editor shows whether changes are saved. If another window saved first,
+download your draft before reloading the server version. Embedded icons can
+be up to 2 MiB each; the total JSON request, including base64, is limited to
+10 MiB. Configure the same limit on any reverse proxy.
+
 ![KISS2](https://github.com/user-attachments/assets/ac51d41b-fb4f-454e-acee-7e43b74cd556)
 
 ## Quick Start
@@ -52,10 +62,8 @@ Debian/Ubuntu systemd:
 curl -fsSL https://raw.githubusercontent.com/spinninghypercube/kiss-startpage/main/ops/bootstrap.sh | sudo bash
 ```
 
-Existing CT105 production updates are exclusively driven by GitHub main.
-Develop and test in a development checkout. Commit and push only when the active user
-and environment context authorizes publication. The production timer
-builds and verifies staging before activation. The Linux installer is first-install only.
+The systemd one-shot command is for first installation. See [Updating](#updating)
+for existing services.
 
 ## Installer Options
 
@@ -105,27 +113,49 @@ curl -fsS http://127.0.0.1:8788/health
 
 ## Updating
 
-Update by rerunning the installer you used initially:
+### Standalone Debian/Ubuntu systemd
 
-- Linux systemd: `curl -fsSL https://raw.githubusercontent.com/spinninghypercube/kiss-startpage/main/ops/bootstrap.sh | sudo bash`
-- Linux Docker: `curl -fsSL https://raw.githubusercontent.com/spinninghypercube/kiss-startpage/main/ops/bootstrap-docker.sh | bash`
-- Windows PowerShell: `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/spinninghypercube/kiss-startpage/main/ops/bootstrap-windows.ps1 | iex"`
-- Windows EXE: rerun `kiss-startpage-bootstrap.exe` as Administrator
+From a clean source checkout of the desired version, with the service running:
 
-Backup and restore (Linux/systemd installs):
+```bash
+sudo bash ops/install.sh --update
+```
 
-- Backup: `sudo bash ops/backup.sh`
-- Restore: `sudo bash ops/restore.sh --backup <file> --restart-service`
+For non-default paths, supply the original `--install-dir`, `--data-dir` and
+`--service-name`. The update reads the configured bind address and port, builds
+before stopping the service, saves a backup and the old runtime under
+`recovery.*` in the install directory, and checks startup. On failure it
+restores the previous runtime. Keep recovery directories until the update and
+an independent backup have been verified.
 
-Smoke test:
+### Docker Compose
 
-- `bash ops/smoke-test.sh --base-url http://127.0.0.1:8788 --username smokeadmin --password 'smoketest123'`
+Rerun the Docker one-shot as the original user with the same `--dir`, `--repo`
+and `--branch` if customized. It requires a clean fast-forward and preserves the
+saved port unless `--port` is supplied. For a manually managed checkout, update
+that checkout and run `docker compose up -d --build` in the same project.
 
-Windows EXE update notes:
+### Windows
 
-- Yes, the EXE can update an existing Windows install in place.
-- Default install path users can just rerun the EXE.
-- If you use custom paths, pass the same `-InstallRoot` and `-DataDir` values when rerunning so the same instance is updated.
+Rerun the EXE or PowerShell installer as Administrator, with the original
+`-InstallRoot` and `-ServiceName` for custom installations. The rolling EXE
+tracks `main`; a versioned EXE defaults to its release tag. Service updates
+preserve the existing bind address, port and data path unless overridden, and
+keep the service startup policy and running/stopped state. `-NoAutoStart`
+sets startup policy at first installation. The original source checkout from
+older installers is retained in `stage-*-old-checkout` after migration.
+
+### Managed CT105 production
+
+Only the authorized operator starts `kiss-startpage-deploy.service` to build,
+test and activate GitHub `main`. A push alone does not deploy. See
+[RELEASING.md](RELEASING.md) for rollback and verification.
+
+### Linux backup, restore and read-only checks
+
+- For a consistent manual snapshot, stop the API, run `sudo bash ops/backup.sh --out-dir /var/backups/kiss-startpage`, then start the API.
+- Restore a complete backup with `sudo bash ops/restore.sh --backup <file> --restart-service` (Python 3 required). This validates the archive, stops the service and keeps the previous files in `.pre-restore.*`. On a failed replacement, inspect the reported directory before restarting.
+- Test reachability without creating an account: `bash ops/smoke-test.sh --base-url http://127.0.0.1:8788`.
 
 ## Security Notes
 

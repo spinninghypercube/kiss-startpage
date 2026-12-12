@@ -20,17 +20,21 @@ class Deployment(unittest.TestCase):
         old = self.root / "current"
         old.mkdir(parents=True)
         (old / ".release-commit").write_text("old\n")
-        self.data.mkdir()
+        self.data.mkdir(mode=0o750)
+        self.data.chmod(0o750)
+        (self.data / "dashboard-config.json").write_text('{"dashboards":[{"groups":[]}]}')
         (self.data / "users.json").write_text('{"preserved":true}')
         fixture = self.base / "source"
         for directory in ["backend-go", "frontend-svelte", "ops", "maintainer"]:
             (fixture / directory).mkdir(parents=True)
         (fixture / "maintainer/smoke-local.sh").write_text("exit 0\n")
         (fixture / "ops/deploy-main.sh").write_text(SCRIPT)
-        (fixture / "ops/backup.sh").write_text(
-            '#!/bin/bash\nmkdir -p "$4"\n'
-            'tar -czf "$4/kiss-startpage-backup-test.tar.gz" -C "$2" .\n'
-        )
+        for script in ("backup.sh", "restore.sh"):
+            (fixture / "ops" / script).write_text(Path(__file__).with_name(script).read_text())
+        (fixture / "backend-go/kissdash-go").touch()
+        (fixture / "frontend-svelte/dist").mkdir()
+        (fixture / "frontend-svelte/node_modules").mkdir()
+        (fixture / "startpage-default-config.json").touch()
         tools = self.base / "bin"
         tools.mkdir()
         scripts = {
@@ -39,7 +43,10 @@ class Deployment(unittest.TestCase):
             "go": 'echo "go $*" >> "$EVENTS"',
             "npm": 'test "$FAIL" != build',
             "npx": "exit 0",
-            "mv": 'if [[ "$2" == "$ROOT/.rollback" ]]; then\n'
+            "ln": 'if [[ "$FAIL" == link && "$3" == "$ROOT/.next" ]]; then exit 1; fi\n'
+            'exec /usr/bin/ln "$@"',
+            "mv": 'if [[ "$FAIL" == switch && "$2" == "$ROOT/.next" ]]; then exit 1; fi\n'
+            'if [[ "$2" == "$ROOT/.rollback" ]]; then\n'
             '  echo rollback-pointer >> "$EVENTS"\n'
             '  [[ "$FAIL" != rollback-pointer ]] || exit 1\n'
             'fi\n'
@@ -125,6 +132,76 @@ class Deployment(unittest.TestCase):
         self.assertEqual((self.root / "current/.release-commit").read_text(), "old\n")
         self.assertEqual((self.data / "users.json").read_text(), '{"preserved":true}')
         self.assertEqual((self.state / "failed").read_text(), "new\n")
+        self.assertEqual(self.data.stat().st_mode & 0o777, 0o750)
+        self.assertEqual(self.data.stat().st_uid, os.getuid())
+        self.assertTrue(os.access(self.data / "users.json", os.R_OK | os.W_OK))
+
+    def backup(self):
+        backups = list((self.state / "backups").glob("kiss-startpage-backup-*.tar.gz"))
+        self.assertEqual(len(backups), 1)
+        return backups[0]
+
+    def test_failed_first_link_restores_directory(self):
+        result = self.run_deploy(fail="link", success=False)
+        self.assert_old_preserved()
+        self.assertIn("Rollback verified healthy", result.stderr)
+        self.assertNotIn("health new", self.events())
+
+    def test_failed_first_switch_can_retry(self):
+        result = self.run_deploy(fail="switch", success=False)
+        self.assert_old_preserved()
+        self.assertIn("Rollback verified healthy", result.stderr)
+        self.assertFalse((self.root / ".next").is_symlink())
+        self.run_deploy("--retry")
+        self.assertIn("health new", self.events())
+
+    def test_existing_link_survives_failed_link_and_switch(self):
+        previous = self.root / "releases/old-fixture"
+        previous.parent.mkdir()
+        (self.root / "current").rename(previous)
+        (self.root / "current").symlink_to(previous)
+        for failure in ("link", "switch"):
+            result = self.run_deploy("--retry", fail=failure, success=False)
+            self.assert_old_preserved()
+            self.assertEqual((self.root / "current").resolve(), previous)
+            self.assertIn("Rollback verified healthy", result.stderr)
+
+    def test_cleanup_only_expires_known_successful_releases(self):
+        records = self.state / "completed"
+        records.mkdir(parents=True)
+        old, recent, failed, previous = [self.root / "releases" / (digit * 40 + "-abc123") for digit in "abcd"]
+        for release in (old, recent, failed, previous):
+            release.mkdir(parents=True)
+            (release / ".release-commit").write_text(release.name[:40] + "\n")
+            if release != failed:
+                marker = records / release.name
+                marker.touch()
+                if release != recent:
+                    os.utime(marker, (1, 1))
+        current = self.root / "current"
+        (current / ".release-commit").unlink()
+        current.rmdir()
+        current.symlink_to(previous)
+        self.run_deploy()
+        self.assertFalse(old.exists())
+        self.assertTrue(all(path.exists() for path in (recent, failed, previous, current)))
+
+    def test_manual_restore_rolls_back_partial_replacement(self):
+        (self.data / "users.json").write_text('{"users":{}}')
+        (self.data / "sessions.json").write_text('{}')
+        self.run_deploy()
+        (self.data / "dashboard-config.json").write_text('{"groups":[]}')
+        mv = self.base / "bin/mv"
+        mv.write_text('#!/bin/bash\n[[ "$2" != */.restore.*/sessions.json ]] || exit 1\nexec /usr/bin/mv "$@"\n')
+        result = subprocess.run(
+            ["bash", str(Path(__file__).with_name("restore.sh")), "--data-dir", str(self.data), "--backup", str(self.backup())],
+            env={**self.env, "PATH": self.env["TOOLS"] + ":/usr/bin:/bin"}, capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Recovering prior files", result.stderr)
+        self.assertEqual((self.data / "users.json").read_text(), "changed\n")
+        self.assertEqual((self.data / "dashboard-config.json").read_text(), '{"groups":[]}')
+        self.assertEqual((self.data / "sessions.json").read_text(), '{}')
 
     def test_build_failure_blocked_default_then_explicit_retry(self):
         self.run_deploy(fail="build", success=False)
@@ -141,6 +218,10 @@ class Deployment(unittest.TestCase):
 
     def test_success_activates_exact_commit(self):
         self.run_deploy()
+        self.assertFalse((self.root / "current/frontend-svelte/node_modules").exists())
+        self.assertFalse((self.root / "current/ops").exists())
+        self.assertTrue((self.root / "current/frontend-svelte/dist").is_dir())
+        self.assertTrue((self.root / "current/backend-go/kissdash-go").is_file())
         self.assertTrue((self.root / "current").is_symlink())
         self.assertEqual((self.root / "current/.release-commit").read_text(), "new\n")
         self.assertEqual((self.state / "active").read_text(), "new\n")
@@ -176,7 +257,7 @@ class Deployment(unittest.TestCase):
         self.assertEqual((self.root / "current").resolve(), first)
         self.assertEqual(self.events().count("archive\n"), 1)
         self.assertEqual(self.events().count("stop kiss-startpage-api\n"), 1)
-        self.assertTrue((self.state / "backups/kiss-startpage-backup-test.tar.gz").exists())
+        self.assertTrue(self.backup().exists())
 
     def test_same_sha_healthy_clears_only_matching_stale_failure(self):
         self.same_release()
@@ -257,7 +338,7 @@ class Deployment(unittest.TestCase):
         self.assertEqual((self.root / "current/.release-commit").read_text(), "new\n")
         self.assertEqual((self.data / "users.json").read_text(), "changed\n")
         self.assertEqual((self.state / "failed").read_text(), "new\n")
-        self.assertTrue((self.state / "backups/kiss-startpage-backup-test.tar.gz").exists())
+        self.assertTrue(self.backup().exists())
         self.assertEqual(len(list((self.root / "releases").glob("pre-pull-*"))), 1)
         self.assertFalse((self.root / ".rollback").exists())
         self.assertEqual(self.events().count("start kiss-startpage-api\n"), 1)
@@ -284,7 +365,7 @@ class Deployment(unittest.TestCase):
         self.assertNotIn("health", after_stop)
         self.assertEqual((self.state / "failed").read_text(), "new\n")
         self.assertFalse((self.state / "active").exists())
-        backup = self.state / "backups/kiss-startpage-backup-test.tar.gz"
+        backup = self.backup()
         self.assertTrue(backup.exists())
         saved_data = subprocess.run(
             ["/usr/bin/tar", "-xOzf", str(backup), "./users.json"],

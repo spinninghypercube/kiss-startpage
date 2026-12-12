@@ -1,14 +1,6 @@
 import Sortable from 'sortablejs';
 
-export const DND_FLIP_DURATION_MS = 160;
-
-export function moveItem(items, oldIndex, newIndex) {
-  if (!Array.isArray(items) || oldIndex == null || newIndex == null || oldIndex === newIndex) return false;
-  const [item] = items.splice(oldIndex, 1);
-  if (!item) return false;
-  items.splice(newIndex, 0, item);
-  return true;
-}
+import { DND_FLIP_DURATION_MS } from './reorder.js';
 
 // Svelte actions own only Sortable's DOM lifecycle. The editor owns data mutations.
 export function sortableTabs(node, options) {

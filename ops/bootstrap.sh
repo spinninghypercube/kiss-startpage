@@ -171,25 +171,15 @@ print_urls() {
   fi
 }
 
-apply_bind_override_if_needed() {
-  local env_file="/etc/default/kiss-startpage-api"
-  if [[ ! -f "$env_file" ]]; then
-    return
-  fi
-  if grep -q '^DASH_BIND=' "$env_file"; then
-    sed -i "s|^DASH_BIND=.*|DASH_BIND=${BIND_ADDR}|" "$env_file"
-  else
-    printf '\nDASH_BIND=%s\n' "$BIND_ADDR" >> "$env_file"
-  fi
-  if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
-    systemctl restart kiss-startpage-api || true
-  fi
-}
+if [[ -e "$INSTALL_DIR/current" || -L "$INSTALL_DIR/current" ]]; then
+  echo "Already installed. See README.md → Updating for ops/install.sh --update." >&2
+  exit 1
+fi
 
 export DEBIAN_FRONTEND=noninteractive
-echo "[bootstrap] Installing base dependencies (git/curl/rsync/jq/go/node/npm)"
+echo "[bootstrap] Installing base dependencies (git/curl/jq/python3/go/node/npm)"
 apt-get update
-apt-get install -y ca-certificates curl git rsync jq golang-go nodejs npm
+apt-get install -y ca-certificates curl git jq python3 golang-go nodejs npm
 
 install_node_if_needed
 install_go_if_needed
@@ -207,10 +197,7 @@ echo "[bootstrap] Cloning ${REPO_URL} (${BRANCH})"
 git clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$repo_dir"
 
 cd "$repo_dir"
-echo "[bootstrap] Running preflight"
-bash ops/preflight.sh --port "$PORT"
 echo "[bootstrap] Running installer"
 bash ops/install.sh --port "$PORT" --bind "$BIND_ADDR" --install-dir "$INSTALL_DIR" --data-dir "$DATA_DIR"
-apply_bind_override_if_needed
 
 print_urls

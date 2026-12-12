@@ -11,6 +11,7 @@ BIND_ADDR="0.0.0.0"
 PORT="8788"
 ENABLE_SERVICE=1
 RUN_PREFLIGHT=1
+UPDATE=0
 
 usage() {
   cat <<USAGE
@@ -26,6 +27,7 @@ Options:
   --port PORT            Port (default: 8788)
   --no-enable            Do not enable/start the service
   --skip-preflight       Skip ops/preflight.sh
+  --update               Replace an existing standalone systemd runtime, preserving its settings
 USAGE
 }
 
@@ -40,6 +42,7 @@ while [[ $# -gt 0 ]]; do
     --port) PORT="${2:-}"; shift 2 ;;
     --no-enable) ENABLE_SERVICE=0; shift ;;
     --skip-preflight) RUN_PREFLIGHT=0; shift ;;
+    --update) UPDATE=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; usage >&2; exit 1 ;;
   esac
@@ -50,8 +53,28 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
-if [[ -e "${INSTALL_DIR%/}/current" ]]; then
-  echo "Existing installation: push main and use the production deploy timer; this installer is first-install only." >&2
+CURRENT_DIR="${INSTALL_DIR%/}/current"
+PRIVATE_ICONS_DIR="${DATA_DIR%/}/private-icons"
+ENV_FILE="/etc/default/${SERVICE_NAME}"
+UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+
+if ((UPDATE)); then
+  if [[ ! -d "$CURRENT_DIR" || -L "$CURRENT_DIR" || -e "$CURRENT_DIR/.release-commit" || "$ENABLE_SERVICE" != 1 ]] ||
+    ! grep -Fxq "ExecStart=$CURRENT_DIR/backend-go/kissdash-go" "$UNIT_FILE" ||
+    ! grep -Fxq "DASH_DATA_DIR=$DATA_DIR" "$ENV_FILE" ||
+    ! systemctl is-active --quiet "$SERVICE_NAME"; then
+    echo "Expected a running standalone installation with matching paths and service name. See README.md → Updating." >&2
+    exit 1
+  fi
+  exec 9>"$INSTALL_DIR/.update.lock"
+  flock -n 9 || { echo "Another update is running." >&2; exit 1; }
+  PORT=$(sed -n 's/^DASH_PORT=//p' "$ENV_FILE")
+  BIND_ADDR=$(sed -n 's/^DASH_BIND=//p' "$ENV_FILE")
+  RUN_PREFLIGHT=0 # the running installation already occupies the port
+  test -s "$DATA_DIR/dashboard-config.json"
+  test -s "$DATA_DIR/users.json"
+elif [[ -e "$CURRENT_DIR" || -L "$CURRENT_DIR" ]]; then
+  echo "Existing installation: use ops/install.sh --update for standalone systemd. See README.md → Updating." >&2
   exit 1
 fi
 
@@ -64,12 +87,7 @@ if ! [[ "$PORT" =~ ^[0-9]+$ ]]; then
   exit 1
 fi
 
-CURRENT_DIR="${INSTALL_DIR%/}/current"
-PRIVATE_ICONS_DIR="${DATA_DIR%/}/private-icons"
-ENV_FILE="/etc/default/${SERVICE_NAME}"
-UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
-
-for cmd in go node npm curl rsync; do
+for cmd in go node npm curl; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     echo "Missing required command: $cmd" >&2
     exit 1
@@ -82,15 +100,7 @@ if [[ "$(printf '%s\n%s\n' '20.19.0' "$NODE_VERSION" | sort -V | head -1)" != "2
   exit 1
 fi
 
-mkdir -p "$INSTALL_DIR" "$DATA_DIR" "$PRIVATE_ICONS_DIR"
-
-if ! getent group "$SERVICE_GROUP" >/dev/null; then
-  groupadd --system "$SERVICE_GROUP"
-fi
-
-if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
-  useradd --system --no-create-home --gid "$SERVICE_GROUP" --shell /usr/sbin/nologin "$SERVICE_USER"
-fi
+mkdir -p "$INSTALL_DIR"
 
 BUILD_DIR="$(mktemp -d "${INSTALL_DIR%/}/.build.XXXXXX")"
 trap 'rm -rf "$BUILD_DIR"' EXIT
@@ -121,18 +131,62 @@ echo "[2/4] Building backend (Go)"
 )
 
 echo "[3/4] Installing the complete runtime candidate"
+chown -R root:root "$BUILD_DIR/runtime"
+chmod -R a+rX "$BUILD_DIR/runtime"
+HEALTH_HOST="$BIND_ADDR"
+case "$HEALTH_HOST" in
+  0.0.0.0|::|localhost) HEALTH_HOST="127.0.0.1" ;;
+  *:*) HEALTH_HOST="[$HEALTH_HOST]" ;;
+esac
+HEALTH_URL="http://${HEALTH_HOST}:${PORT}/health"
+healthy() {
+  for _ in {1..15}; do
+    if systemctl is-active --quiet "$SERVICE_NAME" && curl -fsS --max-time 5 "$HEALTH_URL" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+if ((UPDATE)); then
+  recovery=$(mktemp -d "$INSTALL_DIR/recovery.XXXXXX")
+  echo "Recovery directory: $recovery"
+  systemctl stop "$SERVICE_NAME"
+  if bash "$ROOT_DIR/ops/backup.sh" --data-dir "$DATA_DIR" --out-dir "$recovery" &&
+    mv -T "$CURRENT_DIR" "$recovery/runtime" &&
+    mv -T "$BUILD_DIR/runtime" "$CURRENT_DIR" &&
+    systemctl start "$SERVICE_NAME" && healthy; then
+    echo "[4/4] Updated $SERVICE_NAME and verified $HEALTH_URL"
+    exit 0
+  fi
+  echo "Update failed; restoring previous runtime." >&2
+  systemctl stop "$SERVICE_NAME"
+  if [[ -d "$recovery/runtime" ]]; then
+    if [[ -e "$CURRENT_DIR" ]]; then mv -T "$CURRENT_DIR" "$recovery/failed"; fi
+    mv -T "$recovery/runtime" "$CURRENT_DIR"
+  fi
+  systemctl start "$SERVICE_NAME"
+  healthy || { echo "Recovery failed; inspect $recovery." >&2; exit 1; }
+  echo "Previous runtime healthy." >&2
+  exit 1
+fi
+
+mkdir -p "$DATA_DIR" "$PRIVATE_ICONS_DIR"
+if ! getent group "$SERVICE_GROUP" >/dev/null; then
+  groupadd --system "$SERVICE_GROUP"
+fi
+if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
+  useradd --system --no-create-home --gid "$SERVICE_GROUP" --shell /usr/sbin/nologin "$SERVICE_USER"
+fi
 if [[ "$ENABLE_SERVICE" -eq 1 ]] && systemctl is-active --quiet "$SERVICE_NAME"; then
   systemctl stop "$SERVICE_NAME"
 fi
-mkdir -p "$CURRENT_DIR"
-rsync -a --delete "$BUILD_DIR/runtime/" "$CURRENT_DIR/"
+mv -T "$BUILD_DIR/runtime" "$CURRENT_DIR"
 
 echo "[4/4] Applying ownership and runtime permissions"
 
-chown -R root:root "$CURRENT_DIR"
-chmod -R a+rX "$CURRENT_DIR"
 chown -R "$SERVICE_USER:$SERVICE_GROUP" "$DATA_DIR"
-chown -R "$SERVICE_USER:$SERVICE_GROUP" "$PRIVATE_ICONS_DIR"
 chmod 750 "$DATA_DIR"
 chmod 750 "$PRIVATE_ICONS_DIR"
 
@@ -187,21 +241,7 @@ UNIT
 systemctl daemon-reload
 if [[ "$ENABLE_SERVICE" -eq 1 ]]; then
   systemctl enable --now "$SERVICE_NAME"
-  systemctl restart "$SERVICE_NAME"
-  HEALTH_HOST="$BIND_ADDR"
-  if [[ "$HEALTH_HOST" == "0.0.0.0" || "$HEALTH_HOST" == "::" || "$HEALTH_HOST" == "localhost" ]]; then
-    HEALTH_HOST="127.0.0.1"
-  fi
-  HEALTH_URL="http://${HEALTH_HOST}:${PORT}/health"
-  HEALTHY=0
-  for _ in $(seq 1 15); do
-    if curl -fsS "$HEALTH_URL" >/dev/null 2>&1; then
-      HEALTHY=1
-      break
-    fi
-    sleep 1
-  done
-  if [[ "$HEALTHY" -ne 1 ]]; then
+  if ! healthy; then
     echo "Service failed its health check: $HEALTH_URL" >&2
     systemctl --no-pager --full status "$SERVICE_NAME" >&2 || true
     exit 1

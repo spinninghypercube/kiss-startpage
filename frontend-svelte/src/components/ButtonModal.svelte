@@ -1,6 +1,8 @@
 <script>
-  import { createEventDispatcher } from 'svelte';
-  import { StartpageCommon, readFileAsDataUrl } from '../lib/startpage-common.js';
+  import { createEventDispatcher, onDestroy } from 'svelte';
+  import { api, MAX_ICON_BYTES } from '../lib/api.js';
+  import { readFileAsDataUrl, resolveLink } from '../lib/startpage-common.js';
+  import { dialog } from '../lib/dialog.js';
 
   export let open = false;
   export let isNew = false;
@@ -8,7 +10,9 @@
   export let buttonId = '';
   export let initialData = { name: '', icon: '', externalUrl: '', internalUrl: '', iconData: '', iconMeta: null };
   export let internalLinksEnabled = false;
-  export let showMessage = () => {};
+  export let entryBudget = 0;
+  let notice = '';
+  function showMessage(text) { notice = text; }
 
   const dispatch = createEventDispatcher();
   const initialSearchPrompt = 'Enter at least 2 characters, or enter a URL for its website icon.';
@@ -20,16 +24,18 @@
   let iconData = '';
   let iconMeta = null;
   let clearIconData = false;
-  let uploadedFileName = '';
   let uploadEl;
 
   let searchQuery = '';
   let searchGroups = [];
   let searchStatus = initialSearchPrompt;
   let searchStatusTone = 'muted';
-  let searchLoading = false;
+  let searchRequest;
+  let session;
+  let readingFile = false;
+  let pickerUsed = false;
+  let advanced = false;
   let searchTimer = null;
-  let searchSeq = 0;
   let selectedIconKey = '';
   let importingIconKey = '';
   let iconProviders = [];
@@ -38,12 +44,28 @@
   let preferenceSaving = false;
   let iconCatalogueStatus = 'loading';
 
-  $: if (open) initDraft();
+  function cancelRequests() {
+    session?.abort();
+    clearSearchTimer();
+  }
+  onDestroy(cancelRequests);
+  $: if (open) initDraft(); else cancelRequests();
 
   $: previewSrc = clearIconData ? '' : (iconData || (icon.trim() ? 'icons/' + icon.trim() : ''));
-  $: iconFilenameVisible = !isNew || Boolean(icon.trim() || iconData);
+  $: busy = Boolean(importingIconKey || readingFile);
+  $: draft = {
+    id: buttonId, name: name.trim(), icon: icon.trim(),
+    links: { external: externalUrl.trim(), internal: internalUrl.trim() },
+    iconMeta: clearIconData ? null : iconMeta, iconData: clearIconData ? '' : iconData
+  };
+  // Embedded data is base64 ASCII. Exclude it from per-keystroke serialization.
+  $: remaining = entryBudget - new Blob([JSON.stringify({ ...draft, iconData: '' })]).size - draft.iconData.length;
 
   function initDraft() {
+    cancelRequests();
+    session = new AbortController();
+    pickerUsed = advanced = readingFile = false;
+    notice = '';
     name = initialData.name || '';
     icon = initialData.icon || '';
     externalUrl = initialData.externalUrl || '';
@@ -51,7 +73,6 @@
     iconData = initialData.iconData || '';
     iconMeta = initialData.iconMeta && typeof initialData.iconMeta === 'object' ? { ...initialData.iconMeta } : null;
     clearIconData = false;
-    uploadedFileName = '';
     iconProviders = [];
     iconifyCollections = [];
     enabledProviders = [];
@@ -61,21 +82,20 @@
     searchGroups = [];
     searchStatusTone = 'muted';
     searchStatus = initialSearchPrompt;
-    searchLoading = false;
     selectedIconKey = iconMeta?.provider && iconMeta?.reference ? iconResultKey(iconMeta) : '';
     importingIconKey = '';
-    searchSeq += 1;
-    clearSearchTimer();
     if (uploadEl) uploadEl.value = '';
     loadIconSources();
   }
 
   async function loadIconSources() {
+    const { signal } = session;
     try {
       const [catalogue, preferences] = await Promise.all([
-        StartpageCommon.listIconSources(),
-        StartpageCommon.getIconPreferences()
+        api.listIconSources(signal),
+        api.getIconPreferences(signal)
       ]);
+      if (signal.aborted) return;
       const providers = Array.isArray(preferences?.providers)
         ? preferences.providers.filter((item) => item && item.id && item.label)
         : (Array.isArray(catalogue?.providers) ? catalogue.providers : []);
@@ -88,13 +108,12 @@
           ? preferences.enabledProviders.filter((id) => providers.some((provider) => provider.id === id))
           : providers.map((provider) => provider.id);
         iconCatalogueStatus = 'ready';
-        if (searchQuery.trim().length >= 2 || externalUrl.trim() || internalUrl.trim()) {
-          scheduleSearch(0);
-        }
+        if (pickerUsed) scheduleSearch(0);
         return;
       }
       throw new Error('The icon catalogue is empty.');
     } catch (error) {
+      if (signal.aborted) return;
       console.warn('Icon source catalogue unavailable.', error);
       iconProviders = [];
       iconifyCollections = [];
@@ -106,6 +125,7 @@
   }
 
   function clearSearchTimer() {
+    searchRequest?.abort();
     if (searchTimer) {
       clearTimeout(searchTimer);
       searchTimer = null;
@@ -114,28 +134,17 @@
 
   function scheduleSearch(delayMs = 220) {
     clearSearchTimer();
+    if (!pickerUsed) return;
     searchGroups = [];
-    if (searchQuery.trim().length < 2 && !externalUrl.trim() && !internalUrl.trim()) {
-      searchLoading = false;
-      searchStatusTone = 'muted';
-      searchStatus = initialSearchPrompt;
-      return;
-    }
     searchTimer = setTimeout(() => {
       searchTimer = null;
-      runSearch().catch((error) => {
-        console.error(error);
-        searchStatusTone = 'has-text-danger';
-        searchStatus = 'Icon search failed.';
-        showMessage(error.message || 'Icon search failed.', 'is-danger');
-      });
+      searchRequest = new AbortController();
+      runSearch(searchRequest.signal);
     }, delayMs);
   }
 
-  async function runSearch() {
+  async function runSearch(signal) {
     const query = (searchQuery || '').trim();
-    const seq = searchSeq + 1;
-    searchSeq = seq;
 
     if (query.length < 2 && !externalUrl.trim() && !internalUrl.trim()) {
       searchGroups = [];
@@ -158,17 +167,19 @@
       return;
     }
 
-    searchLoading = true;
     searchStatusTone = 'muted';
     searchStatus = query.length >= 2
       ? `Searching "${query}" across ${enabledProviders.length} enabled source${enabledProviders.length === 1 ? '' : 's'}...`
       : 'Discovering website icons...';
     try {
-      const payload = await StartpageCommon.searchIcons(query, 18, {
-        externalUrl: externalUrl.trim(),
-        internalUrl: internalUrl.trim()
+      const external = resolveLink(externalUrl);
+      const internal = resolveLink(internalUrl, 'internal');
+      const payload = await api.searchIcons(query, 18, {
+        externalUrl: /^https?:\/\//i.test(external) ? external : '',
+        internalUrl: internalLinksEnabled && /^https?:\/\//i.test(internal) ? internal : '',
+        signal
       });
-      if (searchSeq !== seq) return;
+      if (signal.aborted) return;
       const groups = Array.isArray(payload?.groups) ? payload.groups : [];
       searchGroups = groups.filter((group) =>
         group?.status === 'error' || (Array.isArray(group?.items) && group.items.length > 0)
@@ -181,19 +192,16 @@
         ? `Found ${itemCount} icon${itemCount === 1 ? '' : 's'} across ${resultGroupCount} source${resultGroupCount === 1 ? '' : 's'}${errorCount ? `; ${errorCount} source${errorCount === 1 ? '' : 's'} unavailable` : ''}.`
         : (errorCount ? 'No icons found; one or more icon sources are unavailable.' : 'No icons found.');
     } catch (error) {
-      if (searchSeq !== seq) return;
+      if (signal.aborted) return;
       searchGroups = [];
       searchStatusTone = 'has-text-danger';
       searchStatus = 'Icon search unavailable.';
-      throw error;
-    } finally {
-      if (searchSeq === seq) {
-        searchLoading = false;
-      }
     }
   }
 
   async function importIcon(item) {
+    const { signal } = session;
+    notice = '';
     const reference = String(item?.reference || '').trim();
     const provider = String(item?.provider || '').trim();
     const nextIconKey = iconResultKey(item);
@@ -201,7 +209,8 @@
     searchStatusTone = 'muted';
     searchStatus = `Importing "${reference}" from ${providerLabel(provider)}...`;
     try {
-      const payload = await StartpageCommon.importIcon(provider, reference, 'svg');
+      const payload = await api.importIcon(provider, reference, signal);
+      if (signal.aborted) return;
 
       iconData = payload?.iconData || '';
       if (payload?.icon) {
@@ -219,11 +228,14 @@
       selectedIconKey = iconResultKey(iconMeta);
       clearIconData = false;
       if (uploadEl) uploadEl.value = '';
-      uploadedFileName = '';
       searchStatusTone = 'has-text-success';
       searchStatus = `Selected ${payload?.name || reference}. Click Save to store it in this button.`;
+    } catch (error) {
+      if (signal.aborted) return;
+      searchStatusTone = 'has-text-danger';
+      searchStatus = error.message || 'Failed to import icon.';
     } finally {
-      importingIconKey = '';
+      if (!signal.aborted) importingIconKey = '';
     }
   }
 
@@ -233,38 +245,30 @@
 
   async function handleUploadChange(event) {
     const file = event.currentTarget?.files?.[0] || null;
-    if (!file) {
-      uploadedFileName = '';
+    if (!file) return;
+    notice = '';
+    if (file.size === 0 || file.size > MAX_ICON_BYTES || !/^image\/(?:png|jpeg|gif|webp|svg\+xml|x-icon|vnd\.microsoft\.icon)$/.test(file.type)) {
+      uploadEl.value = '';
+      notice = 'Choose a supported image up to 2 MiB.';
       return;
     }
-    uploadedFileName = file.name;
-    if (!isNew && !icon.trim()) {
-      icon = file.name;
-    }
+    const { signal } = session;
+    readingFile = true;
     try {
-      const dataUrl = await readFileAsDataUrl(file);
+      const dataUrl = await readFileAsDataUrl(file, signal);
+      const preview = new Image();
+      preview.src = dataUrl;
+      await preview.decode();
+      if (signal.aborted) return;
+      icon = file.name;
       iconData = dataUrl;
       iconMeta = null;
       selectedIconKey = '';
       clearIconData = false;
-    } catch (error) {
-      console.error(error);
-      showMessage('Failed to preview uploaded icon.', 'is-danger');
-    }
-  }
-
-  async function pasteText(callback, label) {
-    if (!navigator.clipboard?.readText) {
-      showMessage('Clipboard paste is not available in this browser.', 'is-danger');
-      return;
-    }
-    try {
-      const text = await navigator.clipboard.readText();
-      callback((text || '').trim());
-      if (label) showMessage(`${label} pasted.`, 'is-success');
-    } catch (error) {
-      console.error(error);
-      showMessage(error.message || 'Failed to paste.', 'is-danger');
+    } catch {
+      if (!signal.aborted) notice = 'Failed to preview uploaded icon.';
+    } finally {
+      if (!signal.aborted) readingFile = false;
     }
   }
 
@@ -273,31 +277,36 @@
   }
 
   async function toggleProvider(providerId, checked) {
+    const { signal } = session;
+    clearSearchTimer();
     const previous = [...enabledProviders];
     enabledProviders = checked
       ? iconProviders.map((provider) => provider.id).filter((id) => id === providerId || previous.includes(id))
       : previous.filter((id) => id !== providerId);
     preferenceSaving = true;
     try {
-      const payload = await StartpageCommon.saveIconPreferences(enabledProviders);
+      const payload = await api.saveIconPreferences(enabledProviders);
+      if (signal.aborted) return;
       enabledProviders = Array.isArray(payload?.enabledProviders) ? payload.enabledProviders : enabledProviders;
       scheduleSearch(80);
     } catch (error) {
+      if (signal.aborted) return;
       enabledProviders = previous;
       showMessage(error.message || 'Failed to save icon source preferences.', 'is-danger');
     } finally {
-      preferenceSaving = false;
+      if (!signal.aborted) preferenceSaving = false;
     }
   }
 
   function handleClose() {
-    clearSearchTimer();
+    cancelRequests();
     dispatch('close');
   }
 
   function handleSave() {
+    if (busy || remaining < 0) return;
     const hasAnyInput = Boolean(
-      name.trim() || icon.trim() || externalUrl.trim() || internalUrl.trim() || clearIconData || uploadedFileName
+      name.trim() || icon.trim() || externalUrl.trim() || internalUrl.trim() || clearIconData || iconData
     );
     if (isNew && !hasAnyInput) {
       dispatch('close');
@@ -307,23 +316,12 @@
       showMessage('Button name is required.', 'is-danger');
       return;
     }
-    if (!externalUrl.trim() && !internalUrl.trim()) {
-      showMessage('At least one URL (external or internal) is required.', 'is-danger');
+    if ((!externalUrl.trim() && (!internalLinksEnabled || !internalUrl.trim())) ||
+      (externalUrl.trim() && !resolveLink(externalUrl)) || (internalLinksEnabled && internalUrl.trim() && !resolveLink(internalUrl, 'internal'))) {
+      showMessage('Enter a valid URL for this tab.');
       return;
     }
-    const finalIcon = icon.trim() || (uploadedFileName && !icon.trim() ? uploadedFileName : '');
-    dispatch('save', {
-      isNew,
-      groupId,
-      buttonId,
-      name: name.trim(),
-      icon: finalIcon,
-      externalUrl: externalUrl.trim(),
-      internalUrl: internalUrl.trim(),
-      iconData: clearIconData ? '' : iconData,
-      iconMeta: clearIconData ? null : iconMeta,
-      clearIconData
-    });
+    dispatch('save', draft);
   }
 
   function handleDelete() {
@@ -331,8 +329,9 @@
   }
 </script>
 
-<div id="entryModal" class={`modal ${open ? 'is-active' : ''}`.trim()}>
-  <button type="button" class="modal-background" aria-label="Close dialog" on:click={handleClose}></button>
+<dialog id="entryModal" class="modal" class:is-active={open} aria-labelledby="entryModalTitle"
+  use:dialog={{ open, focus: '#entryNameInput' }} on:cancel|preventDefault={handleClose}>
+  <button type="button" tabindex="-1" class="modal-background" aria-label="Close dialog" on:click={handleClose}></button>
   <div class="modal-card">
     <header class="modal-card-head">
       <div class="entry-modal-head">
@@ -342,6 +341,7 @@
         </div>
       </div>
     </header>
+    {#if notice}<div role="alert" class="notification is-warning mb-0">{notice}</div>{/if}
     <section class="modal-card-body">
       <div class="columns is-multiline">
         <div class="column is-12">
@@ -367,38 +367,48 @@
           <p id="entryUrlHelpText" class="help">
             {internalLinksEnabled ? 'At least one URL (external or internal) is required.' : 'External URL is required (internal links are disabled for this tab).'}
           </p>
-        </div>
-
-        <div id="entryIconFilenameColumn" class={`column is-6 ${iconFilenameVisible ? '' : 'is-hidden'}`.trim()}>
-          <label class="label" for="entryIconInput">Icon Filename</label>
-          <input id="entryIconInput" class="input" type="text" maxlength="120" placeholder="example.svg" bind:value={icon} disabled={isNew} class:is-disabled={isNew} />
-          <p id="entryIconInputHint" class={`help mt-2 ${isNew ? '' : 'is-hidden'}`.trim()}>Available after the button is saved.</p>
-          <p id="entryIconPreview" class="help mt-2">
-            {#if previewSrc}
-              <img class="icon-preview" src={previewSrc} alt="icon preview" /> {iconData ? 'icon embedded' : 'icon path'}
-            {:else}
-              No icon configured
-            {/if}
-          </p>
-        </div>
-
-        <div class="column is-6">
-          <label class="label" for="entryIconUpload">Upload Icon</label>
-          <input id="entryIconUpload" class="input" type="file" accept="image/*" bind:this={uploadEl} on:change={handleUploadChange} />
-          <label class="checkbox mt-2">
-            <input id="entryClearIconData" type="checkbox" bind:checked={clearIconData} on:change={() => { if (clearIconData) selectedIconKey = ''; }} />
-            Clear embedded uploaded icon
-          </label>
+          {#if resolveLink(externalUrl) !== externalUrl.trim()}<p class="help">{resolveLink(externalUrl)}</p>{/if}
+          {#if internalLinksEnabled && resolveLink(internalUrl, 'internal') !== internalUrl.trim()}<p class="help">{resolveLink(internalUrl, 'internal')}</p>{/if}
         </div>
 
         <div class="column is-12">
-          <label class="label" for="entryIconSearchInput">Search Icon Libraries</label>
+          <label id="entryIconPreview" class="label" for="entryIconSearchInput">
+            {#if previewSrc}
+              <img class="icon-preview" src={previewSrc} alt="" /> Change icon
+            {:else}
+              Find an icon
+            {/if}
+          </label>
+          <input id="entryIconSearchInput" class="input" type="search" maxlength="80" placeholder="Search icons or discover website icon"
+            bind:value={searchQuery} on:focus={() => { if (!pickerUsed) { pickerUsed = true; scheduleSearch(0); } }}
+            on:input={() => { pickerUsed = true; scheduleSearch(); }} disabled={iconCatalogueStatus !== 'ready'} />
+          <p id="entryIconSearchStatus" role="status" class={`help mt-2 ${searchStatusTone}`.trim()}>{searchStatus}</p>
+        </div>
+        <div class="column is-12">
+          <label for="entryIconUpload">Upload icon (up to 2 MiB)</label>
+          <input id="entryIconUpload" class="input" type="file" accept=".svg,.png,.jpg,.jpeg,.gif,.webp,.ico" bind:this={uploadEl} disabled={busy} on:change={handleUploadChange} />
+          {#if iconData}
+            <label class="checkbox mt-2">
+              <input id="entryClearIconData" type="checkbox" bind:checked={clearIconData} on:change={() => { if (clearIconData) selectedIconKey = ''; }} />
+              Clear embedded icon
+            </label>
+          {/if}
+          <p class="help" role="status">{remaining < 0 ? 'Dashboard exceeds 10 MiB. Choose a smaller icon.' : `${(remaining / 1048576).toFixed(2)} MiB remaining in dashboard`}</p>
+        </div>
+
+        <div class="column is-12">
           {#if iconCatalogueStatus === 'error'}
             <div class="icon-catalogue-error">
               <p class="help has-text-danger">The icon catalogue could not be loaded.</p>
               <button class="button is-small" type="button" on:click={loadIconSources}>Try again</button>
             </div>
           {:else}
+            <details bind:open={advanced}>
+              <summary>Icon sources and filename</summary>
+              {#if !isNew}
+                <label class="label mt-2" for="entryIconInput">Icon filename</label>
+                <input id="entryIconInput" class="input mb-3" type="text" maxlength="120" placeholder="example.svg" bind:value={icon} />
+              {/if}
             <div class="icon-provider-options" aria-label="Icon sources">
               {#each iconProviders as provider (provider.id)}
                 <label class="icon-provider-option" title={provider.description || provider.label}>
@@ -418,14 +428,8 @@
               {/each}
             </div>
             <p class="help icon-provider-save-status">{preferenceSaving ? 'Saving source selection…' : 'Source selection is stored for your account on this server.'}</p>
+            </details>
           {/if}
-          <div class="icon-search-controls">
-            <div class="control is-expanded">
-              <input id="entryIconSearchInput" class="input" type="search" maxlength="80" placeholder="Search icons (e.g. home, music, cloud, server)" bind:value={searchQuery} on:input={() => scheduleSearch(220)} disabled={iconCatalogueStatus !== 'ready'} />
-            </div>
-          </div>
-          <p class="help mt-2">All enabled sources are searched together. The selected icon is embedded locally in your startpage config.</p>
-          <p id="entryIconSearchStatus" class={`help mt-2 ${searchStatusTone}`.trim()}>{searchStatus}</p>
           <div id="entryIconSearchResults" class="icon-search-groups">
             {#each searchGroups as group (group.provider)}
               <section class="icon-search-group">
@@ -446,8 +450,8 @@
                         title={selectedIconKey === iconResultKey(item) ? `${item.name} selected` : `Use ${item.name}`}
                         aria-label={`Use icon ${item.name}`}
                         aria-pressed={selectedIconKey === iconResultKey(item)}
-                        disabled={Boolean(importingIconKey)}
-                        on:click={() => importIcon(item).catch((error) => { console.error(error); searchStatusTone = 'has-text-danger'; searchStatus = 'Failed to import icon.'; showMessage(error.message || 'Failed to import icon.', 'is-danger'); })}
+                        disabled={busy}
+                        on:click={() => importIcon(item)}
                       >
                         <span class="icon-search-result-media">
                           {#if item.previewUrl}
@@ -478,12 +482,12 @@
 
     <footer class="modal-card-foot entry-modal-footer">
       <div class="entry-modal-footer-top">
-        <button id="entryDeleteBtn" class="button is-danger is-light entry-modal-delete-btn" type="button" disabled={isNew} on:click={handleDelete}>Delete</button>
+        {#if !isNew}<button id="entryDeleteBtn" class="button is-danger is-light is-small entry-modal-delete-btn" type="button" on:click={handleDelete}>Delete</button>{/if}
         <button id="entryCancelBtn" class="button" type="button" on:click={handleClose}>Cancel</button>
       </div>
       <div class="entry-modal-footer-bottom">
-        <button id="entrySaveBtn" class="button is-link" type="button" on:click={handleSave}>{isNew ? 'Add Button' : 'Save'}</button>
+        <button id="entrySaveBtn" class="button is-link" type="button" disabled={busy || remaining < 0} on:click={handleSave}>{busy ? 'Loading icon…' : isNew ? 'Add Button' : 'Save'}</button>
       </div>
     </footer>
   </div>
-</div>
+</dialog>

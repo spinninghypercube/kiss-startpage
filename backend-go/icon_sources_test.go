@@ -128,7 +128,7 @@ func TestIconSourcesEndpointAndIconifySearch(t *testing.T) {
 		t.Fatalf("unexpected search item: %#v", searchPayload.Groups[0].Items[0])
 	}
 
-	imported, status, err := a.fetchIconifyIconData("lucide:home", "svg", "iconify-lucide")
+	imported, status, err := a.fetchIconifyIconData(t.Context(), "lucide:home", "svg", "iconify-lucide")
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("fetchIconifyIconData failed: status=%d err=%v", status, err)
 	}

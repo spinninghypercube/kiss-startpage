@@ -4,15 +4,15 @@
 - Source: `/srv/dev/kiss-startpage`, user `dev`; native Vite devserver on `192.168.68.161:5180` with strict port selection and hot reload.
 - Unit: `dev-kiss.service`, enabled at boot. From CT193: `sudo systemctl restart dev-kiss`; from Jarvis: `ssh ssh10 'pct exec 193 -- systemctl restart dev-kiss'`.
 - Private development state: `/var/lib/dev-previews/kiss`. The service has a private HOME and cannot access `/home/dev` or `/root`; production data/configuration and SSH/provider credentials are not copied.
-- Unit source: this directory; install the reviewed unit into `/etc/systemd/system/`, run `systemctl daemon-reload`, then enable/start it. This is development infrastructure, independent of the production pull/deploy timer.
+- Unit source: this directory; install the reviewed unit into `/etc/systemd/system/`, run `systemctl daemon-reload`, then enable/start it. This is development infrastructure, independent of the manually activated production deployment service.
 - In OpenChamber web select this project and open the URL in Browser (an iframe). The web Browser has no DOM selector; use the native desktop inspector for element selection. Edits appear from this checkout before any commit/push.
 
 The companion `dev-kiss-api.service` runs native `go run -tags devpreview .` on loopback `8788`, matching the existing Vite API proxy. Restart that unit after Go changes; frontend changes use HMR.
 
 ## Native development login
 
-Open **https://dev-kiss.3ld.nl** without an explicit port. NPM Force SSL stays
-**off**; HTTP remains reachable and cannot autoauthenticate. Vite listens on
+Open **https://dev-kiss.3ld.nl** without an explicit port. Plain HTTP must never
+set a session cookie; the proxy may redirect it to the same HTTPS path. Vite listens on
 5180 and its native API proxy reaches Go on loopback 8788.
 
 The fixed native username **dev** has full dashboard editing (KISS has no role

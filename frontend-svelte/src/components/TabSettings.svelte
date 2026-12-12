@@ -51,24 +51,15 @@
     await onConfigChange();
   }
 
-  // Sync only on entry, explicit tab selection or a current server acknowledgement;
-  // unrelated reactive updates must not reset a title still being typed.
+  // Only entering the editor or selecting a tab should replace an active draft.
   $: { draftSync; syncDrafts(); }
 </script>
 
-<div class="box panel-box startpage-settings-box">
-  <div class="settings-head">
-    <h2 class="title is-5">Tab Settings</h2>
-    <div class="settings-actions">
-      <button id="liveColorEditorToggleBtn" class="button is-link is-light is-small" type="button" on:click={() => (showThemeEditor = !showThemeEditor)}>{showThemeEditor ? 'Hide theme editor' : 'Show theme editor'}</button>
-      <button id="deleteDashboardBtn" class="button is-danger is-light is-small delete-startpage-btn" type="button" disabled={config.dashboards.length <= 1} on:click={onDeleteTab}>Delete tab</button>
-    </div>
-  </div>
+<details open class="box panel-box startpage-settings-box">
+  <summary class="title is-5">Tab Settings</summary>
   <div class="field mb-3">
     <label class="label" for="pageTitleInput">Tab Title</label>
-    <div class="title-editor">
-      <input id="pageTitleInput" class="input" type="text" maxlength="80" placeholder="Startpage 1" bind:value={pageTitleDraft} on:keydown={(e)=> e.key === 'Enter' && e.currentTarget.blur()} on:blur={() => saveTabTitle().catch((err) => { console.error(err); showMessage('Failed to update tab title.', 'is-danger'); })} />
-    </div>
+    <input id="pageTitleInput" class="input" type="text" maxlength="80" placeholder="Startpage 1" bind:value={pageTitleDraft} on:keydown={(e)=> e.key === 'Enter' && e.currentTarget.blur()} on:blur={() => saveTabTitle().catch((err) => { console.error(err); showMessage('Failed to update tab title.', 'is-danger'); })} />
   </div>
   <div class="field mb-3">
     <div class="mode-switch mode-switch-plain">
@@ -89,7 +80,13 @@
     </div>
   </div>
 
-  <div id="liveColorEditorPanel" class={`live-color-editor-panel ${showThemeEditor ? '' : 'is-hidden'}`.trim()}>
+  <button id="deleteDashboardBtn" class="button is-danger is-light is-small" type="button" disabled={config.dashboards.length <= 1} on:click={onDeleteTab}>Delete tab</button>
+</details>
+<div class="settings-head mb-3">
+  <h2 class="title is-5">Theme for all tabs</h2>
+  <button id="liveColorEditorToggleBtn" class="button is-link is-light is-small" type="button" aria-expanded={showThemeEditor} aria-controls="liveColorEditorPanel" on:click={() => (showThemeEditor = !showThemeEditor)}>{showThemeEditor ? 'Hide theme editor' : 'Show theme editor'}</button>
+</div>
+  <div id="liveColorEditorPanel" class={`box panel-box live-color-editor-panel ${showThemeEditor ? '' : 'is-hidden'}`.trim()}>
     <div class="live-color-editor-head">
       <h3 class="title is-5">Theme Editor</h3>
     </div>
@@ -103,4 +100,3 @@
       {showMessage}
     />
   </div>
-</div>

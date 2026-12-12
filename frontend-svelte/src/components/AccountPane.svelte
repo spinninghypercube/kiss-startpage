@@ -1,11 +1,18 @@
 <script>
   import { createEventDispatcher } from 'svelte';
-  import { StartpageCommon } from '../lib/startpage-common.js';
+  import { api } from '../lib/api.js';
+  import { dialog } from '../lib/dialog.js';
 
   export let open = false;
   export let authUser = '';
   export let authMustChangePassword = false;
-  export let showMessage = () => {};
+  let notice = '';
+  let tone;
+  function showMessage(text, style) { notice = text; tone = style; }
+  $: if (!open) {
+    notice = '';
+    usernameCurrentPassword = passwordCurrent = passwordNew = passwordConfirm = '';
+  }
 
   const dispatch = createEventDispatcher();
 
@@ -36,7 +43,7 @@
       return;
     }
     try {
-      const result = await StartpageCommon.changeUsername(usernameCurrentPassword, requestedUsername);
+      const result = await api.changeUsername(usernameCurrentPassword, requestedUsername);
       usernameNew = '';
       usernameCurrentPassword = '';
       dispatch('usernamechanged', { user: result?.username || requestedUsername });
@@ -62,7 +69,7 @@
       return;
     }
     try {
-      const result = await StartpageCommon.changePassword(passwordCurrent, passwordNew);
+      const result = await api.changePassword(passwordCurrent, passwordNew);
       passwordCurrent = '';
       passwordNew = '';
       passwordConfirm = '';
@@ -74,8 +81,10 @@
   }
 </script>
 
-<div id="accountPane" class={`modal ${open ? 'is-active' : ''}`.trim()}>
-  <button type="button" class="modal-background" aria-label="Close dialog" on:click={() => dispatch('close')}></button>
+<dialog id="accountPane" class="modal" class:is-active={open} aria-label="Account"
+  use:dialog={{ open, focus: authMustChangePassword ? '#currentPassword' : '#newUsername' }}
+  on:cancel|preventDefault={() => dispatch('close')}>
+  <button type="button" tabindex="-1" class="modal-background" aria-label="Close dialog" on:click={() => dispatch('close')}></button>
   <div class="modal-card">
     <header class="modal-card-head">
       <div class="account-modal-head">
@@ -85,6 +94,7 @@
         </div>
       </div>
     </header>
+    {#if notice}<div role="status" class="notification mb-0 {tone}">{notice}</div>{/if}
     <section class="modal-card-body">
       <p class="muted mb-4">Update username and password.</p>
       <div id="accountSetupNotice" class={`notification is-warning is-light ${authMustChangePassword ? '' : 'is-hidden'}`.trim()}>
@@ -125,4 +135,4 @@
       </form>
     </section>
   </div>
-</div>
+</dialog>

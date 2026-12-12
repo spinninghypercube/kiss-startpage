@@ -1,9 +1,8 @@
 # Releasing
 
 Development takes place in the designated editable checkout for the current environment.
-Agents complete the checks in `CONTRIBUTING.md` and normally leave changes uncommitted.
-Commit and push only when the user explicitly authorizes publication in the current
-conversation. A push to GitHub `main` does not deploy.
+Follow the verification and publication instructions in `CONTRIBUTING.md` and
+the applicable `AGENTS.md`. A push to GitHub `main` does not deploy.
 
 Production deployment is a separate explicitly authorized operator action that starts
 `kiss-startpage-deploy.service` on CT105. The service remains available for recovery.
@@ -34,6 +33,24 @@ returns success only when `current` is a symlink to that SHA's release directory
 its marker matches exactly, and both systemd and HTTP health pass. Unhealthy or
 invalid same-SHA releases fail without `--retry`. Lock contention also returns nonzero with a diagnostic.
 No deployment state needs to be manually cleared to retry.
+
+Only the backend executable, built frontend, starter configuration and exact
+commit marker are installed in each new release. The deployer installs its
+successor in `/usr/local/libexec` and the backup/restore tools under
+`/var/lib/kiss-startpage-deploy`. `previous` there records the fallback path.
+After a successful activation the deployer expires receipted runtimes older
+than 30 days, always retaining current and previous. Failed candidates,
+untracked older releases and private backups are excluded from automatic
+cleanup. Review these separately after recovery; retain the latest verified
+backup and all evidence for unresolved failures. Before retiring older
+archives, verify a separate recovery copy.
+
+When the installed deployer itself requires a recovery fix for the upcoming
+activation, verify the inactive unit, deployment lock and installed checksum.
+Back up that executable, atomically install the tested script from the verified
+main commit and compare hashes before starting the unit. Confirm the exact
+release marker, service and HTTP health, backup contents and service-user
+access to the data directory after activation.
 
 Focused deployment-contract verification (isolated fixtures, no live services):
 

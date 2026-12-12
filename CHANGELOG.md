@@ -7,13 +7,20 @@ The format is based on Keep a Changelog and this project uses semantic versionin
 ## [Unreleased]
 
 ### Changed
-- Refactored the frontend composition root into focused launcher, navigation, settings, and dashboard-editor components while preserving configuration/API contracts and serialized saves.
+- Split launcher and editor code, precompressed static assets and consolidated theme defaults, sliders, dashboard migration and CSS.
+- Dashboard saves require the revision from the last read or acknowledgement. Conflicts preserve local edits and offer a draft download.
+- Standalone systemd updates use `ops/install.sh --update`; managed releases retain runtime files only. Docker preserves local choices and versioned Windows installers target the matching tag.
 
 ### Fixed
+- Prevented edits after failed loads, malformed dashboard writes, lost in-progress titles, stale icon imports, false logout success and lost legacy presets.
+- Fixed link handling with ports, active tab scrolling, narrow editor layouts, dialog focus, browser history and light-theme contrast.
+- Bounded icon reads and searches, checked new uploads and made oversize errors explicit.
+- Protected directory ownership during restore, recovered failed first switches and staged Windows updates with verified rollback.
 - Manual deployments retry failed or unhealthy releases while exact, healthy same-commit releases remain no-ops; blocked deployments fail explicitly, and rollback verifies recovery without restoring code or data if stopping the candidate fails or restarting after pointer/data restoration fails.
 - Development previews establish the native session on normal root/iframe config bootstrap, before entering edit mode.
 
 ### Added
+- Added visible save/recovery controls, cross-tab search, keyboard ordering, read-only smoke checks and regression coverage for Chromium, WebKit and installers.
 - Added a compile-tagged CT193 HTTPS preview login using a private native development account, with manual-login and Origin safeguards.
 - Added live button filtering with initial focus and a clear control below the dashboard toolbar
 

@@ -13,7 +13,7 @@ param(
 )
 
 Set-StrictMode -Version Latest
-$ErrorActionPreference = "Continue"
+$ErrorActionPreference = "Stop"
 
 function Write-Step {
     param([string]$Message)
@@ -32,7 +32,7 @@ function Refresh-Path {
     if ([string]::IsNullOrWhiteSpace($machinePath) -and [string]::IsNullOrWhiteSpace($userPath)) {
         return
     }
-    $env:Path = "$machinePath;$userPath"
+    $env:Path = "$env:Path;$machinePath;$userPath"
 }
 
 function Invoke-External {
@@ -43,6 +43,8 @@ function Invoke-External {
         [switch]$SuppressStderr
     )
     if ($SuppressStderr) {
+        # Windows PowerShell wraps native stderr (e.g. git progress) as errors.
+        $ErrorActionPreference = 'Continue'
         & $FilePath @Arguments 2>$null
     } else {
         & $FilePath @Arguments
@@ -102,6 +104,11 @@ $script:rb_startMenu    = $false   # we created the Start Menu folder
 $script:rb_registry     = $false   # we created the registry entry
 $script:rb_serviceName  = ""       # service name, for rollback use
 $script:installFailed   = $false
+$workDir = $null
+$switchStarted = $false
+$installedRuntime = $false
+$registrationChanged = $false
+$cleanupWork = $true
 
 function Ensure-Command {
     param(
@@ -128,12 +135,16 @@ function Test-PathIsLocalhost {
 }
 
 function Wait-ForHealth {
-    param([int]$HealthPort)
-    $healthUrl = "http://127.0.0.1:${HealthPort}/health"
+    param([int]$HealthPort, [string]$Version, [string]$Address)
+    if ($Address -in @('0.0.0.0', '::', 'localhost')) { $Address = '127.0.0.1' }
+    if ($Address.Contains(':')) { $Address = "[$Address]" }
+    $base = "http://${Address}:${HealthPort}"
     for ($i = 0; $i -lt 60; $i++) {
         try {
-            $null = Invoke-WebRequest -Uri $healthUrl -UseBasicParsing -TimeoutSec 3
-            return $true
+            if ((Get-Service -Name $ServiceName).Status -in @('Stopped', 'Paused')) { return $false }
+            $null = Invoke-WebRequest -Uri "$base/health" -UseBasicParsing -TimeoutSec 3
+            $info = Invoke-RestMethod -Uri "$base/api/version" -TimeoutSec 3
+            return ($info.version -eq $Version -and (Get-Service -Name $ServiceName).Status -eq 'Running')
         }
         catch { Start-Sleep -Seconds 1 }
     }
@@ -167,8 +178,14 @@ function New-LnkShortcut {
 }
 
 $logFile = "$env:TEMP\kiss-startpage-install.log"
-Start-Transcript -Path $logFile -Append | Out-Null
-Write-Host "Log: $logFile"
+$transcribing = $false
+try {
+    Start-Transcript -Path $logFile -Append | Out-Null
+    $transcribing = $true
+    Write-Host "Log: $logFile"
+} catch {
+    Write-Warning "This host does not support logging to $logFile."
+}
 
 try {
     if ($env:OS -ne "Windows_NT") { throw "This installer only supports Windows." }
@@ -228,15 +245,36 @@ try {
     $frontendDir         = Join-Path $appDir "frontend-svelte"
     $backendDir          = Join-Path $appDir "backend-go"
     $backendExe          = Join-Path $backendDir "kissdash-go.exe"
-    $backendNextExe      = Join-Path $backendDir "kissdash-go.next.exe"
-    $backendPreviousExe  = Join-Path $backendDir "kissdash-go.previous.exe"
     $appRoot             = Join-Path $frontendDir "dist"
-    $nextAppRoot         = Join-Path $frontendDir "dist.next"
-    $previousAppRoot     = Join-Path $frontendDir "dist.previous"
     $defaultConfig       = Join-Path $appDir "startpage-default-config.json"
     $launcherPath        = Join-Path $resolvedInstallRoot "run-kiss-startpage.cmd"
     $uninstallerPath     = Join-Path $resolvedInstallRoot "uninstall.ps1"
     $startMenuDir        = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\KISS Startpage"
+
+    $existingService = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+    if ($script:isUpdate) {
+        if ($NoService -or !$existingService -or (Get-ItemProperty $kissRegPath).InstallLocation -ne $resolvedInstallRoot) {
+            throw "Use the existing installation root and service name for updates."
+        }
+        $serviceParams = Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName\Parameters"
+        if ($serviceParams.AppParameters.Trim() -notin @("/c `"$launcherPath`"", "/c $launcherPath")) {
+            throw "The selected service does not use this installation's launcher."
+        }
+        $oldLauncher = Get-Content -LiteralPath $launcherPath -Raw
+        $oldPort = [int]([regex]::Match($oldLauncher, 'DASH_PORT=(\d+)').Groups[1].Value)
+        $oldBind = [regex]::Match($oldLauncher, 'DASH_BIND=([^"]+)').Groups[1].Value
+        if (!$oldPort -or !$oldBind) { throw "Cannot determine previous address for recovery." }
+        if (!$PSBoundParameters.ContainsKey('Port')) { $Port = $oldPort }
+        if (!$PSBoundParameters.ContainsKey('Bind')) { $Bind = $oldBind }
+        if (!$PSBoundParameters.ContainsKey('DataDir')) { $resolvedDataDir = [regex]::Match($oldLauncher, 'DASH_DATA_DIR=([^"]+)').Groups[1].Value }
+        if (!$Bind -or !$resolvedDataDir -or !(Test-Path $backendExe)) { throw "Incomplete existing installation." }
+        $oldHash = (Get-FileHash $backendExe).Hash
+    } elseif ($existingService -or (Test-Path $appDir) -or (Test-Path $launcherPath)) {
+        throw "An unmanaged service or runtime already exists. Choose a separate installation."
+    }
+    if ($resolvedDataDir -eq $appDir -or $resolvedDataDir.StartsWith("$appDir\", [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Data must be stored outside the replaceable app directory."
+    }
 
     Write-Step "Preparing install directories"
     if (-not (Test-Path $resolvedInstallRoot)) { $script:rb_installRoot = $true }
@@ -246,24 +284,22 @@ try {
         $previouslyInstalledDepIds = @((Get-Content $depsManifestPath -Raw | ConvertFrom-Json))
     }
     $trackedDepIds = @($previouslyInstalledDepIds + $script:installedDepIds | Sort-Object -Unique)
-    ConvertTo-Json -InputObject $trackedDepIds | Set-Content -Path $depsManifestPath -Encoding UTF8
     New-Item -ItemType Directory -Path $resolvedDataDir     -Force | Out-Null
     New-Item -ItemType Directory -Path $privateIconsDir     -Force | Out-Null
 
-    if (Test-Path (Join-Path $appDir ".git")) {
-        Write-Step "Updating existing checkout: $appDir"
-        Invoke-External -FilePath "git" -Arguments @("-C", $appDir, "fetch", "--depth=1", "origin", $Branch) -FailureMessage "git fetch failed" -SuppressStderr
-        Invoke-External -FilePath "git" -Arguments @("-C", $appDir, "reset", "--hard", "FETCH_HEAD")        -FailureMessage "git reset failed" -SuppressStderr
-    }
-    elseif (Test-Path $appDir) {
-        throw "Install app directory exists but is not a git checkout: $appDir"
-    }
-    else {
-        Write-Step "Cloning $RepoUrl ($Branch)"
-        Invoke-External -FilePath "git" -Arguments @("clone", "--depth", "1", "--branch", $Branch, $RepoUrl, $appDir) -FailureMessage "git clone failed" -SuppressStderr
-    }
+    $workDir = Join-Path $resolvedInstallRoot ("stage-" + [guid]::NewGuid())
+    $source = Join-Path $workDir 'source'
+    $runtime = Join-Path $workDir 'runtime'
+    $previous = Join-Path $workDir 'previous'
+    New-Item -ItemType Directory -Path "$runtime\frontend-svelte","$runtime\backend-go",$previous -Force | Out-Null
+    ConvertTo-Json -InputObject $trackedDepIds | Set-Content "$workDir\installed-deps.json" -Encoding UTF8
+    Write-Step "Cloning $RepoUrl ($Branch)"
+    Invoke-External -FilePath "git" -Arguments @("clone", "--depth", "1", "--branch", $Branch, $RepoUrl, $source) -FailureMessage "git clone failed" -SuppressStderr
 
-    $appVersion = Get-AppVersion -RepoRoot $appDir
+    $appVersion = Get-AppVersion -RepoRoot $source
+    if ($Branch -match '^v\d+\.\d+\.\d+$' -and $Branch -ne "v$appVersion") {
+        throw "Release $Branch contains app version $appVersion."
+    }
     if ($script:isUpdate) {
         Write-Step "Updating: v$($script:prevVersion) → v$appVersion"
     } else {
@@ -271,33 +307,37 @@ try {
     }
 
     Write-Step "Building frontend"
-    Push-Location $frontendDir
+    Push-Location "$source\frontend-svelte"
     try {
-        Remove-Item -Path $nextAppRoot -Recurse -Force -ErrorAction SilentlyContinue
         Invoke-External -FilePath "npm.cmd" -Arguments @("ci", "--no-fund", "--no-audit") -FailureMessage "npm ci failed" -SuppressStderr
-        Invoke-External -FilePath "npm.cmd" -Arguments @("run", "build", "--", "--outDir", "dist.next") -FailureMessage "npm build failed" -SuppressStderr
+        Invoke-External -FilePath "npm.cmd" -Arguments @("run", "build") -FailureMessage "npm build failed" -SuppressStderr
+        Move-Item dist "$runtime\frontend-svelte\dist"
     }
     finally { Pop-Location }
 
     Write-Step "Building backend"
-    Push-Location $backendDir
+    Push-Location "$source\backend-go"
     try {
-        Remove-Item -Path $backendNextExe -Force -ErrorAction SilentlyContinue
-        Invoke-External -FilePath "go" -Arguments @("build", "-buildvcs=false", "-o", "kissdash-go.next.exe", ".") -FailureMessage "go build failed"
+        Invoke-External -FilePath "go" -Arguments @("build", "-buildvcs=false", "-o", "$runtime\backend-go\kissdash-go.exe", ".") -FailureMessage "go build failed"
     }
     finally { Pop-Location }
 
-    $existingService = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
-    if ($null -ne $existingService) {
-        Write-Step "Stopping existing service before replacing the backend"
-        Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
+    Copy-Item "$source\startpage-default-config.json" $runtime
+    if ($script:isUpdate) {
+        Copy-Item $launcherPath,$uninstallerPath $previous
+        if (Test-Path $depsManifestPath) { Copy-Item $depsManifestPath $previous }
+        if (Test-Path $startMenuDir) { Copy-Item $startMenuDir "$previous\menu" -Recurse }
+        Invoke-External reg.exe @('export', $kissRegPath.Replace('HKLM:', 'HKLM'), "$previous\uninstall.reg", '/y')
+        $existingService.Refresh()
+        $wasRunning = $existingService.Status -eq 'Running'
+        if (!$wasRunning -and $existingService.Status -ne 'Stopped') { throw "Service is not in a stable state." }
+        $switchStarted = $true
+        if ($wasRunning) { Stop-Service -Name $ServiceName }
+        Move-Item $appDir "$previous\app"
     }
-    Remove-Item -Path $previousAppRoot -Recurse -Force -ErrorAction SilentlyContinue
-    if (Test-Path $appRoot) { Move-Item -Path $appRoot -Destination $previousAppRoot }
-    Move-Item -Path $nextAppRoot -Destination $appRoot
-    Remove-Item -Path $backendPreviousExe -Force -ErrorAction SilentlyContinue
-    if (Test-Path $backendExe) { Copy-Item -Path $backendExe -Destination $backendPreviousExe -Force }
-    Move-Item -Path $backendNextExe -Destination $backendExe -Force
+    Move-Item $runtime $appDir
+    $installedRuntime = $true
+    Move-Item "$workDir\installed-deps.json" $depsManifestPath -Force
 
     $launcherContent = @"
 @echo off
@@ -325,7 +365,7 @@ cd /d "$backendDir"
 
     if ($NoService) {
         Write-Step "Starting app in this console (Ctrl+C to stop)"
-        & $launcherPath
+        Invoke-External $launcherPath
     }
     else {
         $cmdExe        = Join-Path $env:SystemRoot "System32\cmd.exe"
@@ -336,29 +376,22 @@ cd /d "$backendDir"
             Write-Step "Installing Windows service: $ServiceName"
             Invoke-External -FilePath "nssm" -Arguments @("install", $ServiceName, $cmdExe, $appParameters) -FailureMessage "nssm install failed"
             $script:rb_service = $true
+            Invoke-External nssm @("set", $ServiceName, "AppDirectory", $backendDir)
+            Invoke-External nssm @("set", $ServiceName, "DisplayName", "KISS Startpage API")
+            Invoke-External nssm @("set", $ServiceName, "Description", "KISS Startpage web service")
+            $startType = if ($NoAutoStart) { "SERVICE_DEMAND_START" } else { "SERVICE_AUTO_START" }
+            Invoke-External nssm @("set", $ServiceName, "Start", $startType)
         }
-        else {
-            Write-Step "Updating existing service: $ServiceName"
-        }
-
-        Invoke-External -FilePath "nssm" -Arguments @("set", $ServiceName, "Application",   $cmdExe)        -FailureMessage "nssm set Application failed"
-        Invoke-External -FilePath "nssm" -Arguments @("set", $ServiceName, "AppParameters", $appParameters)  -FailureMessage "nssm set AppParameters failed"
-        Invoke-External -FilePath "nssm" -Arguments @("set", $ServiceName, "AppDirectory",  $backendDir)     -FailureMessage "nssm set AppDirectory failed"
-        Invoke-External -FilePath "nssm" -Arguments @("set", $ServiceName, "DisplayName",   "KISS Startpage API") -FailureMessage "nssm set DisplayName failed"
-        Invoke-External -FilePath "nssm" -Arguments @("set", $ServiceName, "Description",   "KISS Startpage web service") -FailureMessage "nssm set Description failed"
-
-        $startType = if ($NoAutoStart) { "SERVICE_DEMAND_START" } else { "SERVICE_AUTO_START" }
-        Invoke-External -FilePath "nssm" -Arguments @("set", $ServiceName, "Start", $startType) -FailureMessage "nssm set Start failed"
+        # Updates keep the existing NSSM configuration, including startup policy.
 
         Write-Step "Starting service"
         Start-Service -Name $ServiceName
 
-        $healthy = Wait-ForHealth -HealthPort $Port
+        $healthy = Wait-ForHealth -HealthPort $Port -Version $appVersion -Address $Bind
         if (-not $healthy) {
-            throw "Service failed its health check on http://127.0.0.1:${Port}/health"
+            throw "Service failed its health check on port $Port."
         }
-        Remove-Item -Path $previousAppRoot -Recurse -Force -ErrorAction SilentlyContinue
-        Remove-Item -Path $backendPreviousExe -Force -ErrorAction SilentlyContinue
+        if ($script:isUpdate -and !$wasRunning) { Stop-Service -Name $ServiceName }
         $ip = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
             Where-Object { $_.IPAddress -ne "127.0.0.1" -and $_.IPAddress -notlike "169.254.*" } |
             Select-Object -First 1 -ExpandProperty IPAddress)
@@ -510,8 +543,11 @@ Read-Host 'Press Enter to close'
         # ── Add / Remove Programs ────────────────────────────────────────────────
         Write-Step "Registering in Programs and Features"
         $regPath = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\KissStartpage"
-        if (-not (Test-Path $regPath)) { $script:rb_registry = $true }
-        New-Item -Path $regPath -Force | Out-Null
+        $registrationChanged = $true
+        if (-not (Test-Path $regPath)) {
+            $script:rb_registry = $true
+            New-Item -Path $regPath | Out-Null
+        }
         Set-ItemProperty -Path $regPath -Name "DisplayName"     -Value "KISS Startpage"
         Set-ItemProperty -Path $regPath -Name "DisplayVersion"  -Value $appVersion
         Set-ItemProperty -Path $regPath -Name "Publisher"       -Value "spinninghypercube"
@@ -528,7 +564,7 @@ Read-Host 'Press Enter to close'
         Write-Host ""
         Write-Host "App version:  $appVersion"
         Write-Host "Service:      $ServiceName"
-        if ($NoAutoStart) { Write-Host "Auto-start:   disabled (start manually: Start-Service $ServiceName)" }
+        if ($NoAutoStart -and !$script:isUpdate) { Write-Host "Auto-start:   disabled (start manually: Start-Service $ServiceName)" }
         Write-Host "Install root: $resolvedInstallRoot"
         Write-Host "Data dir:     $resolvedDataDir"
         Write-Host "Uninstall:    Settings > Apps, or Start Menu > KISS Startpage > Uninstall"
@@ -542,25 +578,45 @@ Read-Host 'Press Enter to close'
     Write-Host ""
     Write-Host "INSTALL FAILED: $_" -ForegroundColor Red
     Write-Host ""
-    if ($script:isUpdate) {
+    if ($script:rb_firewall) {
+        Remove-NetFirewallRule -DisplayName "KISS Startpage ($Port)" -ErrorAction SilentlyContinue
+    }
+    if ($switchStarted) {
         Write-Host "Attempting to restore the previous runtime..." -ForegroundColor Yellow
-        Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
-        if (Test-Path $previousAppRoot) {
-            Remove-Item -Path $appRoot -Recurse -Force -ErrorAction SilentlyContinue
-            Move-Item -Path $previousAppRoot -Destination $appRoot -Force
+        $cleanupWork = $false
+        try {
+            if ((Get-Service $ServiceName).Status -ne 'Stopped') { Stop-Service $ServiceName }
+            if ($installedRuntime) { Move-Item $appDir "$workDir\failed" }
+            if (Test-Path "$previous\app") { Move-Item "$previous\app" $appDir }
+            Copy-Item "$previous\run-kiss-startpage.cmd","$previous\uninstall.ps1" $resolvedInstallRoot -Force
+            if (Test-Path "$previous\installed-deps.json") {
+                Copy-Item "$previous\installed-deps.json" $depsManifestPath -Force
+            } elseif (Test-Path $depsManifestPath) {
+                Remove-Item $depsManifestPath
+            }
+            if ((Get-FileHash $backendExe).Hash -ne $oldHash -or (Get-Content $launcherPath -Raw) -ne $oldLauncher) {
+                throw "Restored executable or launcher does not match the previous installation."
+            }
+            if ($wasRunning) {
+                Start-Service $ServiceName
+                if (!(Wait-ForHealth $oldPort $script:prevVersion $oldBind)) { throw "Restored service failed its version or health check." }
+            }
+            if (Test-Path "$previous\menu") {
+                Copy-Item "$previous\menu\*" $startMenuDir -Recurse -Force
+            } elseif ($script:rb_startMenu) {
+                Remove-Item $startMenuDir -Recurse -Force
+            }
+            if ($registrationChanged) { Invoke-External reg.exe @('import', "$previous\uninstall.reg") }
+            $cleanupWork = $true
+            Write-Step "Rollback verified: v$script:prevVersion on port $oldPort"
+        } catch {
+            Write-Host "ROLLBACK FAILED: $_. Recovery files retained at $workDir" -ForegroundColor Red
         }
-        if (Test-Path $backendPreviousExe) {
-            Copy-Item -Path $backendPreviousExe -Destination $backendExe -Force
-        }
-        Start-Service -Name $ServiceName -ErrorAction SilentlyContinue
-    } else {
+    } elseif (!$script:isUpdate) {
         Write-Host "Rolling back..." -ForegroundColor Yellow
         if ($script:rb_service -and $script:rb_serviceName) {
             Stop-Service  -Name $script:rb_serviceName -Force -ErrorAction SilentlyContinue
             & nssm remove $script:rb_serviceName confirm 2>$null
-        }
-        if ($script:rb_firewall) {
-            Remove-NetFirewallRule -DisplayName "KISS Startpage ($Port)" -ErrorAction SilentlyContinue
         }
         if ($script:rb_startMenu) {
             $smPath = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\KISS Startpage"
@@ -576,8 +632,15 @@ Read-Host 'Press Enter to close'
     }
     Write-Host ""
 } finally {
-    Stop-Transcript | Out-Null
-    if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+    if ($cleanupWork -and $workDir -and (Test-Path $workDir)) {
+        # Retain the original source checkout on migration from old installers.
+        if (Test-Path "$workDir\previous\app\.git") {
+            Move-Item "$workDir\previous\app" "$workDir-old-checkout"
+        }
+        Remove-Item $workDir -Recurse -Force -ErrorAction Continue
+    }
+    if ($transcribing) { Stop-Transcript | Out-Null }
+    if (!$env:CI -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
         Write-Host ""
         Write-Host "Press any key to close..." -NoNewline
         $null = [Console]::ReadKey($true)

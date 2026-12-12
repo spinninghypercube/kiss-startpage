@@ -216,6 +216,7 @@ test('the editor searches enabled providers without dropdowns and persists the s
   ]);
 
   const wikimedia = providerOptions.filter({ hasText: 'Wikimedia Commons' }).locator('input');
+  await page.getByText('Icon sources and filename').click();
   const preferenceResponse = page.waitForResponse((response) =>
     response.url().endsWith('/api/icons/preferences') && response.request().method() === 'POST'
   );
@@ -226,6 +227,7 @@ test('the editor searches enabled providers without dropdowns and persists the s
   await expect(providerOptions.filter({ hasText: 'Wikimedia Commons' }).locator('input')).not.toBeChecked();
 
   await page.locator('#entryExternalUrlInput').fill('example.com/service');
+  await page.locator('#entryIconSearchInput').focus();
   await expect(page.locator('.icon-search-group').filter({ hasText: 'Website icon' })).toBeVisible();
   await page.locator('#entryIconSearchInput').fill('home');
   await expect(page.locator('.icon-search-group').filter({ hasText: 'Iconify' })).toContainText('lucide:home · Lucide · ISC');
@@ -257,6 +259,35 @@ test('the editor searches enabled providers without dropdowns and persists the s
 
   await page.locator('#entryIconSearchInput').fill('home ');
   await expect(homeIcon).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('all built-in themes keep tab and settings text legible', async ({ page }) => {
+  await authenticateEditor(page);
+  await page.goto('/edit');
+  await page.locator('#liveColorEditorToggleBtn').click();
+  await page.addStyleTag({ content: '* { transition: none !important }' });
+  const presets = await page.locator('#themePresetSelect option[value^="builtin-"]').evaluateAll(list => list.map(el => el.value));
+  expect(presets.length).toBeGreaterThan(0);
+  for (const id of presets) {
+    await page.selectOption('#themePresetSelect', id);
+    const tab = page.locator('#mainTabsList li:not(.is-active, .add-tab) a').first();
+    await tab.focus();
+    const contrast = (element, background) => element.evaluate((el, selector) => {
+      function luminance(rgb) {
+        const [r, g, b] = rgb.match(/\d+/g).map(Number).map(value => value / 255)
+          .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      }
+      const text = luminance(getComputedStyle(el).color);
+      const bg = luminance(getComputedStyle(selector ? el.closest(selector) : el).backgroundColor);
+      return (Math.max(text, bg) + 0.05) / (Math.min(text, bg) + 0.05);
+    }, background);
+    expect(await contrast(page.locator('.mode-switch-plain .mode-switch-label').first(), '.startpage-settings-box'), id).toBeGreaterThanOrEqual(4.5);
+    expect(await contrast(page.locator('#mainTabsList li.is-active a')), id).toBeGreaterThanOrEqual(4.5);
+    expect(await contrast(tab), id).toBeGreaterThanOrEqual(4.5);
+    await tab.hover();
+    expect(await contrast(tab), id).toBeGreaterThanOrEqual(4.5);
+  }
 });
 
 test('admin action buttons follow light and dark theme presets', async ({ page }) => {

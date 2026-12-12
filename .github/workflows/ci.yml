@@ -39,11 +39,15 @@ jobs:
         run: |
           go test ./...
           go vet ./...
+          go test -tags devpreview ./...
+          go vet -tags devpreview ./...
           go build -buildvcs=false -o /tmp/kissdash-go .
 
       - name: Check shell syntax
         shell: bash
-        run: bash -n ops/*.sh maintainer/*.sh
+        run: |
+          for script in ops/*.sh maintainer/*.sh; do bash -n "$script"; done
+          python3 ops/deploy-main.test.py
 
       - name: Install frontend dependencies
         working-directory: frontend-svelte
@@ -55,19 +59,51 @@ jobs:
           npm run build
           npm run test:unit
 
-      - name: Install Chromium
+      - name: Install Chromium and WebKit
         working-directory: frontend-svelte
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --with-deps chromium webkit
 
       - name: Run Chromium regression tests
         working-directory: frontend-svelte
         run: npm run test:e2e
 
+      - name: Check mobile layouts and dialogs in WebKit
+        working-directory: frontend-svelte
+        run: npm run test:e2e -- --browser=webkit --grep 'mobile editor|mobile search|safe areas|Dynamic Island'
+
       - name: Run application smoke test
         run: bash maintainer/smoke-local.sh
 
-      - name: Build Docker image
-        run: docker build -t kiss-startpage-ci .
+      - name: Verify standalone systemd update
+        run: |
+          sudo env "PATH=$PATH" bash ops/install.sh --bind 127.0.0.1 --port 19880
+          sudo sha256sum /var/lib/kiss-startpage/{dashboard-config,users}.json /etc/default/kiss-startpage-api > "$RUNNER_TEMP/installed.sha256"
+          sudo env "PATH=$PATH" bash ops/install.sh --update
+          bash ops/smoke-test.sh --base-url http://127.0.0.1:19880
+          sudo systemctl stop kiss-startpage-api
+          backup=$(sudo find /opt/kiss-startpage -name 'kiss-startpage-backup-*.tar.gz' -print -quit)
+          sudo bash ops/restore.sh --backup "$backup"
+          sudo sha256sum -c "$RUNNER_TEMP/installed.sha256"
+          test "$(stat -c '%U:%G:%a' /var/lib/kiss-startpage)" = kiss-startpage:kiss-startpage:750
+          sudo -u kiss-startpage test -w /var/lib/kiss-startpage/dashboard-config.json
+          sudo -u kiss-startpage test -r /var/lib/kiss-startpage/users.json
+
+      - name: Build Docker image and check in-place updates
+        run: |
+          git branch installer-test HEAD
+          install_dir="$RUNNER_TEMP/kiss-compose"
+          docker_install() {
+            bash ops/bootstrap-docker.sh --dir "$install_dir" --repo "$GITHUB_WORKSPACE" --branch installer-test "$@"
+          }
+          docker_install --port 19883
+          docker_install
+          grep -Fx 'STARTPAGE_PUBLIC_PORT=19883' "$install_dir/.env"
+          curl -fsS http://127.0.0.1:19883/health
+          echo '# local customization' >> "$install_dir/docker-compose.yml"
+          if docker_install --port 19884; then exit 1; fi
+          grep -Fx '# local customization' "$install_dir/docker-compose.yml"
+          grep -Fx 'STARTPAGE_PUBLIC_PORT=19883' "$install_dir/.env"
+          docker compose -f "$install_dir/docker-compose.yml" down -v
 
   validate-windows-installer:
     runs-on: windows-latest
@@ -104,3 +140,36 @@ jobs:
           $env:GOOS = 'windows'
           $env:GOARCH = 'amd64'
           go build -buildvcs=false -o "$env:RUNNER_TEMP/kissdash-go.exe" .
+
+      - name: Verify Windows service recovery on a failed update
+        shell: pwsh
+        run: |
+          if (!(Get-Command nssm -ErrorAction SilentlyContinue)) {
+            choco install nssm -y --no-progress
+            if ($LASTEXITCODE) { throw 'NSSM installation failed' }
+          }
+          git branch installer-test HEAD
+          $root = "$env:RUNNER_TEMP\kiss-test"
+          $options = @('-NoProfile', '-NonInteractive', '-File', 'ops/bootstrap-windows.ps1',
+                       '-RepoUrl', $env:GITHUB_WORKSPACE, '-Branch', 'installer-test',
+                       '-InstallRoot', $root, '-SkipDependencyInstall', '-NoAutoStart')
+          pwsh @options -Bind 127.0.0.1 -Port 19881
+          if ($LASTEXITCODE) { throw 'Initial installation failed' }
+          $launcher = "$root\run-kiss-startpage.cmd"
+          $before = (Get-FileHash $launcher).Hash
+          $service = 'kiss-startpage-api'
+          Set-Service $service -Description 'Preserve this setting'
+          # A non-local bind address makes the candidate fail to start.
+          pwsh @options -Bind 192.0.2.1 -Port 19882
+          if (!$LASTEXITCODE) { throw 'Unexpected successful update' }
+          $svc = Get-Service $service
+          if ($svc.Status -ne 'Running' -or $svc.StartType -ne 'Manual' -or
+              $svc.Description -ne 'Preserve this setting' -or (Get-FileHash $launcher).Hash -ne $before) {
+            throw 'Service configuration or launcher was not restored'
+          }
+          if (!(Invoke-RestMethod http://127.0.0.1:19881/health).ok) { throw 'Rollback unhealthy' }
+          if (!(Select-String -Quiet -Path "$env:TEMP\kiss-startpage-install.log" -Pattern 'Rollback verified:')) {
+            throw 'Update failed before reaching rollback'
+          }
+          Stop-Service $service
+          nssm remove $service confirm

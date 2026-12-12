@@ -3,7 +3,7 @@ set -euo pipefail
 
 REPO_URL="https://github.com/spinninghypercube/kiss-startpage.git"
 BRANCH="main"
-PORT="8788"
+PORT=""
 INSTALL_DIR=""
 SUPPORTED_DOCKER_DISTRO_HINT="Debian/Ubuntu, RHEL/Fedora, Arch, Alpine, or SUSE Linux families"
 
@@ -115,8 +115,20 @@ fi
 
 if [[ -d "$INSTALL_DIR/.git" ]]; then
   echo "[bootstrap-docker] Reusing existing checkout: $INSTALL_DIR"
-  git -C "$INSTALL_DIR" fetch --depth 1 origin "$BRANCH"
-  git -C "$INSTALL_DIR" reset --hard FETCH_HEAD
+  if [[ "$(git -C "$INSTALL_DIR" remote get-url origin)" != "$REPO_URL" ]]; then
+    echo "Unexpected origin. Check --dir and --repo." >&2
+    exit 1
+  fi
+  if [[ -n "$(git -C "$INSTALL_DIR" status --porcelain --untracked-files=no)" ]]; then
+    echo "Local changes detected. Resolve them before updating." >&2
+    exit 1
+  fi
+  git -C "$INSTALL_DIR" fetch origin "$BRANCH"
+  git -C "$INSTALL_DIR" merge-base --is-ancestor HEAD FETCH_HEAD || {
+    echo "Checkout cannot be fast-forwarded. Check local commits and --branch." >&2
+    exit 1
+  }
+  git -C "$INSTALL_DIR" merge --ff-only FETCH_HEAD
 else
   mkdir -p "$(dirname "$INSTALL_DIR")"
   echo "[bootstrap-docker] Cloning ${REPO_URL} (${BRANCH}) to $INSTALL_DIR"
@@ -124,19 +136,29 @@ else
 fi
 
 ENV_FILE="$INSTALL_DIR/.env"
-if [[ -f "$ENV_FILE" ]]; then
+explicit_port=$PORT
+if [[ -z "$PORT" && -f "$ENV_FILE" ]]; then
+  PORT=$(sed -n 's/^STARTPAGE_PUBLIC_PORT=//p' "$ENV_FILE" | tail -1)
+fi
+PORT=${PORT:-8788}
+if [[ ! "$PORT" =~ ^[1-9][0-9]{0,4}$ ]] || ((PORT > 65535)); then
+  echo "Invalid public port." >&2
+  exit 1
+fi
+if [[ -f "$ENV_FILE" && -n "$explicit_port" ]]; then
   if grep -q '^STARTPAGE_PUBLIC_PORT=' "$ENV_FILE"; then
     sed -i "s/^STARTPAGE_PUBLIC_PORT=.*/STARTPAGE_PUBLIC_PORT=${PORT}/" "$ENV_FILE"
   else
     printf '\nSTARTPAGE_PUBLIC_PORT=%s\n' "$PORT" >> "$ENV_FILE"
   fi
-else
+elif [[ ! -f "$ENV_FILE" ]]; then
   printf 'STARTPAGE_PUBLIC_PORT=%s\n' "$PORT" > "$ENV_FILE"
 fi
 
 echo "[bootstrap-docker] Starting container build and app"
 (
   cd "$INSTALL_DIR"
+  export STARTPAGE_PUBLIC_PORT="$PORT"
   "${COMPOSE_CMD[@]}" up -d --build
 )
 

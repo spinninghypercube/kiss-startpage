@@ -1,8 +1,9 @@
 <script>
-  import { StartpageCommon, decorateGroups } from '../lib/startpage-common.js';
+  import { resolveLink, decorateGroups } from '../lib/startpage-common.js';
 
   export let editMode = false;
   export let dashboard = null;
+  export let dashboards = [];
   export let theme = {};
   export let currentLinkMode = 'external';
   export let loading = true;
@@ -12,18 +13,26 @@
   // Keep the view mounted across mode switches so its search is not an editor draft.
   let searchQuery = '';
   let searchInputEl;
+  let results;
+  let allTabs = false;
 
   export function focusSearch() { searchInputEl?.focus(); }
 
   function buttonResolvedHref(entry, dashboard, mode) {
     const effectiveMode = dashboard?.enableInternalLinks && mode === 'internal' ? 'internal' : 'external';
     const raw = entry?.links && typeof entry.links[effectiveMode] === 'string' ? entry.links[effectiveMode].trim() : '';
-    return effectiveMode === 'external' ? StartpageCommon.normalizeExternalLinkHref(raw) : raw;
+    return resolveLink(raw, effectiveMode);
+  }
+
+  function openSingleResult(event) {
+    if (event.key !== 'Enter' || event.isComposing || !searchQuery.trim()) return;
+    const links = results.querySelectorAll('a.entry-button[href]');
+    if (links.length === 1) links[0].click();
   }
 
   function filterGroups(groups, query) {
     const normalizedQuery = query.trim().toLocaleLowerCase();
-    if (!normalizedQuery) return groups;
+    if (!normalizedQuery) return groups.filter(item => item.entries.length);
     return groups
       .map((item) => ({
         ...item,
@@ -32,7 +41,9 @@
       .filter((item) => item.entries.length);
   }
 
-  $: groups = !editMode && dashboard ? decorateGroups(dashboard, theme) : [];
+  $: if (!searchQuery.trim()) allTabs = false;
+  $: groups = !editMode && dashboard ? (allTabs ? dashboards : [dashboard]).flatMap(tab =>
+    decorateGroups(tab, theme).map(item => ({ ...item, tab }))) : [];
   $: filteredGroups = filterGroups(groups, searchQuery);
 </script>
 
@@ -48,6 +59,7 @@
       spellcheck="false"
       bind:this={searchInputEl}
       bind:value={searchQuery}
+      on:keydown={openSingleResult}
     />
     {#if searchQuery}
       <button
@@ -59,7 +71,16 @@
     {/if}
   </div>
 
-  <div id="startpageContent">
+  {#if searchQuery.trim() && dashboards.length > 1}
+    <div class="search-scope">
+      <span>{allTabs ? 'All tabs' : `In ${dashboard?.label}`}</span>
+      <button class="button is-small" type="button" on:click={() => { allTabs = !allTabs; focusSearch(); }}>
+        {allTabs ? 'Search current tab' : 'Search all tabs'}
+      </button>
+    </div>
+  {/if}
+
+  <div id="startpageContent" bind:this={results}>
     {#if loading}
       <div class="empty-state">Loading startpage…</div>
     {:else if loadError}
@@ -67,31 +88,33 @@
         <p>{loadError}</p>
         <button class="button is-link is-light mt-3" type="button" on:click={onRetry}>Try again</button>
       </div>
-    {:else if !dashboard || !groups.length}
-      <div class="empty-state">No groups configured yet. Flip the Edit toggle to add one.</div>
+    {:else if !filteredGroups.length && !searchQuery.trim()}
+      <div class="empty-state">No buttons yet. Turn on Edit to add one.</div>
     {:else if !filteredGroups.length}
       <div class="empty-state search-empty-state">No buttons match your search.</div>
     {:else}
-      {#each filteredGroups as item (item.group.id)}
+      {#each filteredGroups as item (JSON.stringify([item.tab.id, item.group.id]))}
         <section class="group-box" class:group-end={item.group?.groupEnd} data-group-id={item.group.id}>
-          <h2 class="title is-6 group-title">{item.group?.title || 'Untitled Group'}</h2>
+          <h2 class="title is-6 group-title">{allTabs ? `${item.tab.label} / ` : ''}{item.group?.title || 'Untitled Group'}</h2>
           <div class="columns is-mobile is-multiline entry-grid">
             {#each item.entries as decorated (decorated.entry.id)}
-              {@const href = buttonResolvedHref(decorated.entry, dashboard, currentLinkMode)}
+              {@const href = buttonResolvedHref(decorated.entry, item.tab, currentLinkMode)}
               <div class="column is-half-mobile is-one-third-tablet is-one-quarter-desktop" data-button-id={decorated.entry.id}>
                 <a
                   class="button is-fullwidth entry-button"
-                  href={href || '#'}
-                  target={href && dashboard?.openLinksInNewTab !== false ? '_blank' : undefined}
-                  rel={href && dashboard?.openLinksInNewTab !== false ? 'noopener noreferrer' : undefined}
+                  href={href || undefined}
+                  aria-disabled={!href}
+                  title={href || 'No URL for this link mode'}
+                  target={href && item.tab.openLinksInNewTab !== false ? '_blank' : undefined}
+                  rel={href && item.tab.openLinksInNewTab !== false ? 'noopener noreferrer' : undefined}
                   class:is-static={!href}
                   style={`--entry-btn-base:${decorated.color.base};--entry-btn-hover:${decorated.color.hover};`}
-                  on:click={(e) => { if (!href) e.preventDefault(); }}
                 >
                   <span class="icon entry-icon">
-                    {#if decorated.iconSrc}<img src={decorated.iconSrc} alt={`${decorated.entry?.name || 'Button'} icon`} />{/if}
+                    {#if decorated.iconSrc}<img src={decorated.iconSrc} alt="" />{/if}
                   </span>
                   <span class="entry-label">{decorated.entry?.name || 'Unnamed'}</span>
+                  {#if !href}<small> · No URL</small>{/if}
                 </a>
               </div>
             {/each}
